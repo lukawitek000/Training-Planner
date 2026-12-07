@@ -15,6 +15,8 @@ import com.lukasz.witkowski.training.planner.training.application.TrainingPlanSe
 import com.lukasz.witkowski.training.planner.training.domain.TrainingPlanId
 import kotlin.time.Duration
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -23,8 +25,10 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import timber.log.Timber
 
 class TrainingSessionViewModel(
     private val trainingPlanService: TrainingPlanService,
@@ -34,6 +38,9 @@ class TrainingSessionViewModel(
 ) : ViewModel() {
 
     private val thumbnailCache = mutableMapOf<ImageId, ImageReference?>()
+    private val _uiEvents = Channel<TrainingSessionUiEvent>(Channel.BUFFERED)
+    val uiEvents: Flow<TrainingSessionUiEvent> = _uiEvents.receiveAsFlow()
+    private var isClosing = false
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val trainingSessionState: StateFlow<TrainingSessionUiState> =
@@ -101,31 +108,31 @@ class TrainingSessionViewModel(
             }
 
             is SessionIntent.StartTimer -> {
-                trainingSessionService.startTimer()
+                viewModelScope.launch { trainingSessionService.startTimer() }
             }
 
             is SessionIntent.ResetTimer -> {
-                trainingSessionService.resetTimer()
+                viewModelScope.launch { trainingSessionService.resetTimer() }
             }
 
             is SessionIntent.SetAdded -> {
-                trainingSessionService.addExtraSet()
+                viewModelScope.launch { trainingSessionService.addExtraSet() }
             }
 
             is SessionIntent.SetRemoved -> {
-                trainingSessionService.removeExtraSet()
+                viewModelScope.launch { trainingSessionService.removeExtraSet() }
             }
 
             is SessionIntent.SetCompleted -> {
-                trainingSessionService.completed()
+                viewModelScope.launch { trainingSessionService.completed() }
             }
 
             is SessionIntent.SetSkipped -> {
-                trainingSessionService.skip()
+                viewModelScope.launch { trainingSessionService.skip() }
             }
 
             is SessionIntent.RestSkipped -> {
-                trainingSessionService.skip()
+                viewModelScope.launch { trainingSessionService.skip() }
             }
 
             is SessionIntent.SetFeedbackSelected -> {
@@ -141,29 +148,53 @@ class TrainingSessionViewModel(
             }
 
             is SessionIntent.SessionEndEarly -> {
-                trainingSessionService.endEarly()
+                if (isClosing) return
+                isClosing = true
+                viewModelScope.launch {
+                    trainingSessionService.endEarly()
+                    _uiEvents.send(TrainingSessionUiEvent.NavigateBack)
+                }
             }
 
             is SessionIntent.FinishWorkout -> {
-                trainingSessionService.finishWorkout()
+                if (isClosing) return
+                isClosing = true
+                viewModelScope.launch {
+                    trainingSessionService.finishWorkout()
+                    _uiEvents.send(TrainingSessionUiEvent.NavigateBack)
+                }
             }
         }
     }
 
     private fun fetchTrainingPlan() {
         viewModelScope.launch {
-            if (trainingSessionService.trainingPlan?.id == trainingPlanId &&
-                trainingSessionService.trainingSessionState.value !is TrainingSessionState.IdleState
+            val restoredPlanId = trainingSessionService.awaitActiveSession()
+            if (restoredPlanId == trainingPlanId ||
+                (
+                    trainingSessionService.activeTrainingPlanId == trainingPlanId &&
+                        trainingSessionService.hasActiveSession
+                    )
             ) {
+                return@launch
+            }
+            if (trainingSessionService.hasActiveSession) {
+                Timber.w(
+                    "Active session (%s) already running; ignoring start request for %s",
+                    trainingSessionService.activeTrainingPlanId,
+                    trainingPlanId
+                )
                 return@launch
             }
             trainingPlanService.getTrainingPlanById(trainingPlanId)
                 .filterNotNull()
                 .first()
                 .let { trainingPlan ->
+                    if (trainingPlan.exercises.isEmpty()) {
+                        Timber.w("Cannot start training plan %s with no exercises", trainingPlanId)
+                        return@let
+                    }
                     trainingSessionService.startTraining(trainingPlan)
-                    // TODO: Connect and start Foreground Service (:session-service) via SessionServiceConnector
-                    // to promote the active workout session to a foreground service with ongoing notification.
                 }
         }
     }
@@ -194,4 +225,8 @@ sealed interface SessionIntent {
 
     data object SessionEndEarly : SessionIntent
     data object FinishWorkout : SessionIntent
+}
+
+sealed interface TrainingSessionUiEvent {
+    data object NavigateBack : TrainingSessionUiEvent
 }

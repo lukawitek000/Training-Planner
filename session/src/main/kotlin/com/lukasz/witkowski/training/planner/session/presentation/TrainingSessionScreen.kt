@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,10 +41,17 @@ fun TrainingSessionScreen(
     val trainingSessionState by viewModel.trainingSessionState.collectAsState()
     var showExitConfirmationDialog by rememberSaveable { mutableStateOf(false) }
 
+    LaunchedEffect(viewModel) {
+        viewModel.uiEvents.collect { event ->
+            when (event) {
+                TrainingSessionUiEvent.NavigateBack -> navigateBack()
+            }
+        }
+    }
+
     BackHandler(enabled = true) {
         if (trainingSessionState is TrainingSessionUiState.Summary) {
             viewModel.onIntent(SessionIntent.FinishWorkout)
-            navigateBack()
         } else {
             showExitConfirmationDialog = !showExitConfirmationDialog
         }
@@ -58,17 +66,14 @@ fun TrainingSessionScreen(
             onSessionIntent = viewModel::onIntent,
             onFinishWorkout = {
                 viewModel.onIntent(SessionIntent.FinishWorkout)
-                navigateBack()
             },
             onEndClicked = { showExitConfirmationDialog = true }
         )
         if (showExitConfirmationDialog) {
             EndEarlySessionDialog(
                 onConfirm = {
-                    // TODO: Stop foreground service and cancel ongoing notifications before exiting session
                     viewModel.onIntent(SessionIntent.SessionEndEarly)
                     showExitConfirmationDialog = false
-                    navigateBack()
                 },
                 onDismiss = {
                     showExitConfirmationDialog = false

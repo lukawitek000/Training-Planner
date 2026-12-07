@@ -1,6 +1,8 @@
 package com.lukasz.witkowski.training.planner.session.domain.session.phases
 
+import com.lukasz.witkowski.training.planner.session.domain.models.SessionRpe
 import com.lukasz.witkowski.training.planner.session.domain.session.SessionCommand
+import com.lukasz.witkowski.training.planner.session.domain.session.snapshot.PersistedPhase
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.SessionEvent
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.SessionStatisticsProvider
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -8,12 +10,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import timber.log.Timber
 
-internal class SummaryPhase(private val statisticsProvider: SessionStatisticsProvider) :
-    SessionPhase {
+internal class SummaryPhase(
+    private val statisticsProvider: SessionStatisticsProvider,
+    initialOverallRpe: SessionRpe? = null,
+    initialNotes: String = ""
+) : SessionPhase {
     private val _state by lazy {
         MutableStateFlow(
             PhaseState.Summary(
-                statistics = statisticsProvider.getStatistics()
+                statistics = statisticsProvider.getStatistics(),
+                selectedOverallRpe = initialOverallRpe,
+                notes = initialNotes
             )
         )
     }
@@ -49,4 +56,12 @@ internal class SummaryPhase(private val statisticsProvider: SessionStatisticsPro
     }
 
     override fun close() = Unit
+
+    override fun exportSnapshot(): PersistedPhase {
+        val current = _state.value
+        return PersistedPhase.Summary(
+            selectedOverallRpe = current.selectedOverallRpe,
+            notes = current.notes
+        )
+    }
 }

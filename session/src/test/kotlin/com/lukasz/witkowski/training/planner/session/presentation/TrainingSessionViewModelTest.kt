@@ -67,6 +67,7 @@ class TrainingSessionViewModelTest {
         exerciseService = mockk(relaxed = true)
 
         every { trainingSessionService.trainingSessionState } returns domainStateFlow
+        coEvery { trainingSessionService.awaitActiveSession() } returns null
         every { trainingPlanService.getTrainingPlanById(trainingPlanId) } returns trainingPlanFlow
     }
 
@@ -85,13 +86,13 @@ class TrainingSessionViewModelTest {
                 TrainingSessionPhaseKey.Loading,
                 viewModel.trainingSessionState.value.phaseKey
             )
-            verify(exactly = 0) { trainingSessionService.startTraining(any()) }
+            coVerify(exactly = 0) { trainingSessionService.startTraining(any()) }
 
             // when: training plan is emitted by trainingPlanService
             trainingPlanFlow.value = TRAINING_PLAN
 
             // then: starts training on TrainingSessionService
-            verify(exactly = 1) { trainingSessionService.startTraining(TRAINING_PLAN) }
+            coVerify(exactly = 1) { trainingSessionService.startTraining(TRAINING_PLAN) }
         }
 
     @Test
@@ -277,25 +278,25 @@ class TrainingSessionViewModelTest {
             verify(exactly = 1) { trainingSessionService.updateHoldTime(45.seconds) }
 
             viewModel.onIntent(SessionIntent.StartTimer)
-            verify(exactly = 1) { trainingSessionService.startTimer() }
+            coVerify(exactly = 1) { trainingSessionService.startTimer() }
 
             viewModel.onIntent(SessionIntent.ResetTimer)
-            verify(exactly = 1) { trainingSessionService.resetTimer() }
+            coVerify(exactly = 1) { trainingSessionService.resetTimer() }
 
             viewModel.onIntent(SessionIntent.SetAdded)
-            verify(exactly = 1) { trainingSessionService.addExtraSet() }
+            coVerify(exactly = 1) { trainingSessionService.addExtraSet() }
 
             viewModel.onIntent(SessionIntent.SetRemoved)
-            verify(exactly = 1) { trainingSessionService.removeExtraSet() }
+            coVerify(exactly = 1) { trainingSessionService.removeExtraSet() }
 
             viewModel.onIntent(SessionIntent.SetCompleted)
-            verify(exactly = 1) { trainingSessionService.completed() }
+            coVerify(exactly = 1) { trainingSessionService.completed() }
 
             viewModel.onIntent(SessionIntent.SetSkipped)
-            verify(exactly = 1) { trainingSessionService.skip() }
+            coVerify(exactly = 1) { trainingSessionService.skip() }
 
             viewModel.onIntent(SessionIntent.RestSkipped)
-            verify(exactly = 2) { trainingSessionService.skip() }
+            coVerify(exactly = 2) { trainingSessionService.skip() }
 
             viewModel.onIntent(SessionIntent.SetFeedbackSelected(SetEffort.HARD))
             verify(exactly = 1) { trainingSessionService.setExerciseSetFeedback(SetEffort.HARD) }
@@ -309,7 +310,7 @@ class TrainingSessionViewModelTest {
             }
 
             viewModel.onIntent(SessionIntent.SessionEndEarly)
-            verify(exactly = 1) { trainingSessionService.endEarly() }
+            coVerify(exactly = 1) { trainingSessionService.endEarly() }
         }
 
     private fun createViewModel() = TrainingSessionViewModel(
@@ -368,5 +369,53 @@ class TrainingSessionViewModelTest {
             currentConfig = config,
             restTime = 30.seconds
         )
+    }
+
+    @Test
+    fun `cold start resume skips startTraining when awaitActiveSession returns planId`() =
+        runTest(testDispatcher) {
+            coEvery { trainingSessionService.awaitActiveSession() } returns trainingPlanId
+
+            val viewModel =
+                TrainingSessionViewModel(
+                    trainingPlanService = trainingPlanService,
+                    trainingSessionService = trainingSessionService,
+                    exerciseService = exerciseService,
+                    trainingPlanId = trainingPlanId
+                )
+            val collectJob = launch { viewModel.trainingSessionState.collect() }
+            val events = mutableListOf<TrainingSessionUiEvent>()
+            val eventsJob = launch { viewModel.uiEvents.collect { events.add(it) } }
+
+            trainingPlanFlow.value = TRAINING_PLAN
+            coVerify(exactly = 0) { trainingSessionService.startTraining(any()) }
+
+            viewModel.onIntent(SessionIntent.FinishWorkout)
+            coVerify(exactly = 1) { trainingSessionService.finishWorkout() }
+            assertEquals(
+                listOf<TrainingSessionUiEvent>(TrainingSessionUiEvent.NavigateBack),
+                events
+            )
+            collectJob.cancel()
+            eventsJob.cancel()
+        }
+
+    @Test
+    fun `empty training plan does not call startTraining`() = runTest(testDispatcher) {
+        coEvery { trainingSessionService.awaitActiveSession() } returns null
+        every { trainingSessionService.hasActiveSession } returns false
+
+        val viewModel =
+            TrainingSessionViewModel(
+                trainingPlanService = trainingPlanService,
+                trainingSessionService = trainingSessionService,
+                exerciseService = exerciseService,
+                trainingPlanId = trainingPlanId
+            )
+        val collectJob = launch { viewModel.trainingSessionState.collect() }
+
+        trainingPlanFlow.value = TRAINING_PLAN.copy(exercises = emptyList())
+        coVerify(exactly = 0) { trainingSessionService.startTraining(any()) }
+        collectJob.cancel()
     }
 }

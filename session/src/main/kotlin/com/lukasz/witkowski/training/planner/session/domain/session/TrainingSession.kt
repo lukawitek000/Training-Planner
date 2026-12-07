@@ -2,14 +2,18 @@ package com.lukasz.witkowski.training.planner.session.domain.session
 
 import com.lukasz.witkowski.training.planner.session.domain.session.phases.IdlePhase
 import com.lukasz.witkowski.training.planner.session.domain.session.phases.NextPhaseProvider
+import com.lukasz.witkowski.training.planner.session.domain.session.phases.RestPhase
 import com.lukasz.witkowski.training.planner.session.domain.session.phases.SessionPhase
 import com.lukasz.witkowski.training.planner.session.domain.session.queue.ExerciseQueue
+import com.lukasz.witkowski.training.planner.session.domain.session.snapshot.ActiveSessionSnapshot
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.CompositeStatisticsRecorder
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.SessionEvent
+import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.SessionMetricsAccumulator
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.SessionStatisticsRecorder
 import com.lukasz.witkowski.training.planner.training.domain.TrainingExercise
 import com.lukasz.witkowski.training.planner.training.domain.TrainingPlan
 import com.lukasz.witkowski.training.planner.training.domain.TrainingPlanId
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,9 +37,17 @@ internal class TrainingSession(
     private val exerciseQueue: ExerciseQueue,
     private val nextPhaseProvider: NextPhaseProvider,
     private val statisticsRecorder: SessionStatisticsRecorder = CompositeStatisticsRecorder(),
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    initialPhase: SessionPhase = IdlePhase,
+    private val exportMetricsSnapshot: () -> SessionMetricsAccumulator? = { null },
+    private val onStateMutated: (() -> Unit)? = null
 ) {
-    private val currentPhase = MutableStateFlow<SessionPhase>(IdlePhase)
+    private val stateLock = Any()
+    private val currentPhase = MutableStateFlow(initialPhase)
+    private val lastNaturalRestCompletedToken = AtomicLong(0L)
+
+    val naturalRestCompletedToken: Long
+        get() = lastNaturalRestCompletedToken.get()
 
     val state: StateFlow<TrainingSessionState> =
         currentPhase
@@ -53,43 +65,75 @@ internal class TrainingSession(
         currentPhase
             .flatMapLatest { it.hasAutoFinished }
             .filter { it }
-            .onEach { complete() }
+            .onEach {
+                if (currentPhase.value is RestPhase) {
+                    lastNaturalRestCompletedToken.incrementAndGet()
+                }
+                complete()
+                onStateMutated?.invoke()
+            }
             .launchIn(scope)
     }
 
     fun start() {
-        if (currentPhase.value !is IdlePhase) return
-        statisticsRecorder.onEvent(SessionEvent.SessionStarted(trainingPlanId))
-        transitionToNextPhase()
+        synchronized(stateLock) {
+            if (currentPhase.value !is IdlePhase) return
+            statisticsRecorder.onEvent(SessionEvent.SessionStarted(trainingPlanId))
+            transitionToNextPhase()
+        }
     }
 
     fun complete() {
-        onPhaseFinished(currentPhase.value.complete())
+        synchronized(stateLock) {
+            onPhaseFinished(currentPhase.value.complete())
+        }
     }
 
     fun skip() {
-        onPhaseFinished(currentPhase.value.skip())
+        synchronized(stateLock) {
+            onPhaseFinished(currentPhase.value.skip())
+        }
     }
 
     fun endEarly() {
-        val event = currentPhase.value.endEarly() ?: return
-        recordPhaseEvent(event)
-        currentPhase.value.close()
-        statisticsRecorder.onEvent(SessionEvent.SessionFinished)
-        currentPhase.value = IdlePhase
+        synchronized(stateLock) {
+            val event = currentPhase.value.endEarly() ?: return
+            recordPhaseEvent(event)
+            currentPhase.value.close()
+            statisticsRecorder.onEvent(SessionEvent.SessionFinished)
+            currentPhase.value = IdlePhase
+        }
     }
 
     fun addExtraSet() {
-        val (exercise, newTotal) = exerciseQueue.addExtraSet()
-        statisticsRecorder.onEvent(SessionEvent.ExtraSetAdded(exercise, newTotal))
+        synchronized(stateLock) {
+            val (exercise, newTotal) = exerciseQueue.addExtraSet()
+            statisticsRecorder.onEvent(SessionEvent.ExtraSetAdded(exercise, newTotal))
+        }
     }
 
     fun removeExtraSet() {
-        exerciseQueue.removeExtraSet()
+        synchronized(stateLock) {
+            exerciseQueue.removeExtraSet()
+        }
     }
 
     fun handle(command: SessionCommand) {
-        currentPhase.value.handle(command)
+        synchronized(stateLock) {
+            currentPhase.value.handle(command)
+        }
+    }
+
+    fun exportSnapshot(nowEpochMillis: Long): ActiveSessionSnapshot? = synchronized(stateLock) {
+        val phaseSnapshot = currentPhase.value.exportSnapshot() ?: return@synchronized null
+        val metricsSnapshot = exportMetricsSnapshot() ?: return@synchronized null
+        ActiveSessionSnapshot(
+            trainingPlanId = trainingPlanId,
+            updatedAtEpochMillis = nowEpochMillis,
+            phase = phaseSnapshot,
+            queue = exerciseQueue.exportSnapshot(),
+            metrics = metricsSnapshot.toPersisted()
+        )
     }
 
     private fun onPhaseFinished(event: SessionEvent?) {
