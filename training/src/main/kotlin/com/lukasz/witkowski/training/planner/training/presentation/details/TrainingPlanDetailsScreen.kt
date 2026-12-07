@@ -193,6 +193,7 @@ private fun TrainingPlanDetails(
                     TrainingPlanInfoSection(trainingPlan = trainingPlan)
                     AppPrimaryButton(
                         text = stringResource(id = R.string.start_training_session),
+                        enabled = trainingPlan.exercises.isNotEmpty(),
                         onClick = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 val isGranted = ContextCompat.checkSelfPermission(

@@ -142,6 +142,72 @@ class TrainingNotificationActionReceiverTest {
             assertIs<TimerState.Ready>(state.timerState)
         }
 
+    @Test
+    fun `SKIP_REST is ignored during ExerciseState and skips when in RestTimeState`(): Unit =
+        runBlocking {
+            val plan =
+                createTrainingPlan(
+                    listOf(createTrainingExercise(sets = 2, restTime = 30.seconds))
+                )
+            repository.stored = createPersistedExerciseSnapshot(plan)
+
+            val receiver = createReceiver()
+            receiver.onReceive(
+                context,
+                Intent(TrainingNotificationAction.SKIP_REST.intentAction)
+            )
+            delay(150L)
+            assertIs<TrainingSessionState.ExerciseState>(service.trainingSessionState.value)
+
+            receiver.onReceive(
+                context,
+                Intent(TrainingNotificationAction.COMPLETE.intentAction)
+            )
+            withTimeout(3_000L) {
+                while (service.trainingSessionState.value !is TrainingSessionState.RestTimeState) {
+                    delay(10L)
+                }
+            }
+
+            receiver.onReceive(
+                context,
+                Intent(TrainingNotificationAction.SKIP_REST.intentAction)
+            )
+            withTimeout(3_000L) {
+                while (
+                    service.trainingSessionState.value !is TrainingSessionState.ExerciseState
+                ) {
+                    delay(10L)
+                }
+            }
+            assertIs<TrainingSessionState.ExerciseState>(service.trainingSessionState.value)
+        }
+
+    @Test
+    fun `double-tap START_TIMER does not crash`(): Unit = runBlocking {
+        val plan =
+            createTrainingPlan(
+                listOf(createTrainingExercise(sets = 1).copy(time = 20.seconds))
+            )
+        repository.stored = createPersistedExerciseSnapshot(plan)
+
+        val receiver = createReceiver()
+        val intent = Intent(TrainingNotificationAction.START_TIMER.intentAction)
+        receiver.onReceive(context, intent)
+        receiver.onReceive(context, intent)
+
+        withTimeout(3_000L) {
+            while (
+                (service.trainingSessionState.value as? TrainingSessionState.ExerciseState)
+                    ?.timerState !is TimerState.Running
+            ) {
+                delay(10L)
+            }
+        }
+        val state = assertIs<TrainingSessionState.ExerciseState>(service.trainingSessionState.value)
+        assertIs<TimerState.Running>(state.timerState)
+    }
+
     private fun createPersistedExerciseSnapshot(
         plan: com.lukasz.witkowski.training.planner.training.domain.TrainingPlan
     ): ActiveSessionSnapshot {

@@ -130,6 +130,22 @@ class RestTimerAlarmReceiverTest {
         verify(exactly = 0) { notificationController.showRestFinishedAlert(any()) }
     }
 
+    @Test
+    fun `cancels all notifications when no active session exists`(): Unit = runBlocking {
+        repository.stored = null
+
+        val receiver = createReceiver()
+        receiver.onReceive(
+            context,
+            Intent(RestTimerAlarmScheduler.ACTION_REST_FINISHED).apply {
+                putExtra(RestTimerAlarmScheduler.EXTRA_NEXT_EXERCISE_NAME, "Bench Press")
+            }
+        )
+
+        verify(timeout = 3_000L, exactly = 1) { notificationController.cancelAll() }
+        verify(exactly = 0) { notificationController.showRestFinishedAlert(any()) }
+    }
+
     private fun createPersistedRestSnapshot(
         plan: com.lukasz.witkowski.training.planner.training.domain.TrainingPlan
     ): ActiveSessionSnapshot {

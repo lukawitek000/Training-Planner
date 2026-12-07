@@ -84,7 +84,9 @@ class TrainingPlannerNavigator(
     }
 
     fun trainingSession(id: TrainingPlanId) {
-        backStack.add(TrainingSession(id))
+        val target = TrainingSession(id)
+        if (backStack.lastOrNull() == target) return
+        backStack.add(target)
     }
 
     fun openActiveTrainingSession(id: TrainingPlanId) {

@@ -16,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class Timer(
@@ -68,6 +69,14 @@ class Timer(
         startedElapsedMillis = null
         startedWallClockMillis = null
         state.value = TimerState.Ready(initialTime)
+    }
+
+    internal fun clear() {
+        timerJob?.cancel()
+        initialTime = Duration.ZERO
+        startedElapsedMillis = null
+        startedWallClockMillis = null
+        state.value = TimerState.NotSet
     }
 
     override fun close() {
@@ -126,14 +135,27 @@ class Timer(
         timerJob =
             coroutineScope.launch {
                 while (
-                    state.value is TimerState.Running ||
-                    state.value is TimerState.OverflowRunning
+                    isActive &&
+                    (
+                        state.value is TimerState.Running ||
+                            state.value is TimerState.OverflowRunning
+                        )
                 ) {
                     delay(tickDelayInMillis)
+                    if (!isActive) break
                     val elapsed =
                         (timeProvider.elapsedTimeMillis() - startTimestampMillis).milliseconds
                     val remaining = initTime - elapsed
-                    state.update { computeRunningState(remaining) }
+                    state.update { current ->
+                        if (
+                            current is TimerState.Running ||
+                            current is TimerState.OverflowRunning
+                        ) {
+                            computeRunningState(remaining)
+                        } else {
+                            current
+                        }
+                    }
                 }
             }
     }

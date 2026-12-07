@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import timber.log.Timber
 
 class TrainingSessionViewModel(
     private val trainingPlanService: TrainingPlanService,
@@ -161,13 +162,23 @@ class TrainingSessionViewModel(
             ) {
                 return@launch
             }
+            if (trainingSessionService.hasActiveSession) {
+                Timber.w(
+                    "Active session (%s) already running; ignoring start request for %s",
+                    trainingSessionService.activeTrainingPlanId,
+                    trainingPlanId
+                )
+                return@launch
+            }
             trainingPlanService.getTrainingPlanById(trainingPlanId)
                 .filterNotNull()
                 .first()
                 .let { trainingPlan ->
+                    if (trainingPlan.exercises.isEmpty()) {
+                        Timber.w("Cannot start training plan %s with no exercises", trainingPlanId)
+                        return@let
+                    }
                     trainingSessionService.startTraining(trainingPlan)
-                    // TODO: Connect and start Foreground Service (:session-service) via SessionServiceConnector
-                    // to promote the active workout session to a foreground service with ongoing notification.
                 }
         }
     }

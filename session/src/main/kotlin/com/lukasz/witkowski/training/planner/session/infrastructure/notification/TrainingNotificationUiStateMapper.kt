@@ -156,6 +156,10 @@ class TrainingNotificationUiStateMapper(
         }
     }
 
+    fun resetLatches() {
+        clearTimerLatches()
+    }
+
     private fun clearTimerLatches() {
         latchedRunningEndEpochMillis = null
         latchedOverflowStartEpochMillis = null

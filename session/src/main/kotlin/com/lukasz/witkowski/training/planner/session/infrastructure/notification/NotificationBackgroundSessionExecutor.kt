@@ -2,6 +2,8 @@ package com.lukasz.witkowski.training.planner.session.infrastructure.notificatio
 
 import com.lukasz.witkowski.training.planner.session.application.BackgroundSessionExecutor
 import com.lukasz.witkowski.training.planner.session.domain.session.TrainingSessionState
+import com.lukasz.witkowski.training.planner.shared.time.SystemTimeProvider
+import com.lukasz.witkowski.training.planner.shared.time.TimeProvider
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +22,8 @@ class NotificationBackgroundSessionExecutor(
     private val notificationStateMapper: TrainingNotificationUiStateMapper,
     private val notificationController: TrainingSessionNotificationController,
     private val restTimerAlarmScheduler: RestTimerAlarmScheduler,
+    private val timeProvider: TimeProvider = SystemTimeProvider(),
+    private val tryClaimRestFinishedAlert: () -> Boolean = { true },
     dispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : BackgroundSessionExecutor {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -28,6 +32,7 @@ class NotificationBackgroundSessionExecutor(
 
     override fun startExecution() {
         synchronized(lock) {
+            notificationStateMapper.resetLatches()
             notificationController.initializeChannel()
             notificationController.cancelCompleted()
             notificationController.cancelHoldAlert()
@@ -54,7 +59,15 @@ class NotificationBackgroundSessionExecutor(
                                 }
                                 is TrainingNotificationUiState.ActiveExercise -> {
                                     restTimerAlarmScheduler.cancel()
-                                    if (prior is TrainingNotificationUiState.ActiveExercise) {
+                                    if (prior is TrainingNotificationUiState.Rest &&
+                                        tryClaimRestFinishedAlert()
+                                    ) {
+                                        notificationController.showRestFinishedAlert(
+                                            uiState.exerciseName
+                                        )
+                                    } else if (
+                                        prior is TrainingNotificationUiState.ActiveExercise
+                                    ) {
                                         notificationController.cancelRestAlert()
                                     }
                                     notificationController.update(uiState)
@@ -77,8 +90,14 @@ class NotificationBackgroundSessionExecutor(
                                     notificationController.update(uiState)
                                     val timer = uiState.timer
                                     if (timer is NotificationTimer.Running) {
+                                        val nowEpoch =
+                                            timeProvider.currentInstant().toEpochMilliseconds()
+                                        val remainingMillis =
+                                            (timer.endTimeEpochMillis - nowEpoch)
+                                                .coerceAtLeast(0L)
                                         restTimerAlarmScheduler.scheduleRestFinished(
-                                            triggerAtEpochMillis = timer.endTimeEpochMillis,
+                                            triggerAtElapsedMillis =
+                                            timeProvider.elapsedTimeMillis() + remainingMillis,
                                             nextExerciseName = uiState.nextExerciseName
                                         )
                                     } else {

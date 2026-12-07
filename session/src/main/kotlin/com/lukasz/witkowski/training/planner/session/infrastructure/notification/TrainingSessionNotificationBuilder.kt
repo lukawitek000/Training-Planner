@@ -16,12 +16,15 @@ import com.lukasz.witkowski.training.planner.shared.R as SharedR
 import com.lukasz.witkowski.training.planner.shared.utils.Weight
 import com.lukasz.witkowski.training.planner.shared.utils.WeightUnit
 import com.lukasz.witkowski.training.planner.shared.utils.formatUpToTwoDecimals
+import java.util.EnumMap
 import kotlin.time.Duration.Companion.seconds
 
 class TrainingSessionNotificationBuilder(
     private val context: Context,
     private val contentIntentProvider: SessionNotificationContentIntentProvider? = null
 ) {
+    private val actionPendingIntents =
+        EnumMap<TrainingNotificationAction, PendingIntent>(TrainingNotificationAction::class.java)
     fun build(uiState: TrainingNotificationUiState): Notification =
         buildFromContent(mapToContent(uiState))
 
@@ -73,7 +76,7 @@ class TrainingSessionNotificationBuilder(
     private fun buildPlatformNotification(content: NotificationContent): Notification {
         val builder =
             Notification.Builder(context, content.channelId)
-                .setSmallIcon(R.drawable.exercise_default)
+                .setSmallIcon(R.drawable.ic_workout_notification)
                 .setContentTitle(content.title)
                 .setContentText(content.text)
                 .setCategory(Notification.CATEGORY_WORKOUT)
@@ -84,6 +87,7 @@ class TrainingSessionNotificationBuilder(
         if (content.ongoing) {
             builder.setRequestPromotedOngoing(true)
         }
+        content.shortCriticalText?.let(builder::setShortCriticalText)
 
         content.accentColor?.let(builder::setColor)
 
@@ -123,7 +127,32 @@ class TrainingSessionNotificationBuilder(
     private fun buildProgressStyle(
         progress: NotificationProgress,
         highlightActiveSegmentColor: Int?
-    ): Notification.ProgressStyle? = when (progress) {
+    ): Notification.ProgressStyle? {
+        val spec = computeProgressStyleSpec(progress, highlightActiveSegmentColor) ?: return null
+        val segments =
+            spec.segments.map { (length, color) ->
+                Notification.ProgressStyle.Segment(length).setColor(color)
+            }
+        val points =
+            spec.points.map { position ->
+                Notification.ProgressStyle.Point(position).setColor(MILESTONE_POINT_COLOR)
+            }
+        return Notification.ProgressStyle()
+            .setProgress(spec.progress)
+            .setProgressSegments(segments)
+            .setProgressPoints(points)
+    }
+
+    internal data class ProgressStyleSpec(
+        val progress: Int,
+        val segments: List<Pair<Int, Int>>,
+        val points: List<Int>
+    )
+
+    internal fun computeProgressStyleSpec(
+        progress: NotificationProgress,
+        highlightActiveSegmentColor: Int?
+    ): ProgressStyleSpec? = when (progress) {
         is NotificationProgress.WorkoutSegments -> {
             val validCounts = progress.exerciseSetCounts.filter { it > 0 }
             if (validCounts.isEmpty()) {
@@ -145,34 +174,32 @@ class TrainingSessionNotificationBuilder(
                             } else {
                                 WORKOUT_SEGMENT_COLORS[index % WORKOUT_SEGMENT_COLORS.size]
                             }
-                        Notification.ProgressStyle.Segment(setCount).setColor(color)
+                        setCount to color
                     }
-                val points = buildExerciseBoundaryPoints(validCounts, totalSets)
-                Notification.ProgressStyle()
-                    .setProgress(progress.completedSets.coerceIn(0, totalSets))
-                    .setProgressSegments(segments)
-                    .setProgressPoints(points)
+                val points = buildExerciseBoundaryPointPositions(validCounts, totalSets)
+                ProgressStyleSpec(
+                    progress = progress.completedSets.coerceIn(0, totalSets),
+                    segments = segments,
+                    points = points
+                )
             }
         }
 
         is NotificationProgress.RestCountdown -> {
             val total = progress.totalSeconds.coerceAtLeast(1)
-            val segment =
-                Notification.ProgressStyle.Segment(total)
-                    .setColor(REST_SEGMENT_COLOR)
-            Notification.ProgressStyle()
-                .setProgress(progress.elapsedSeconds.coerceIn(0, total))
-                .setProgressSegments(listOf(segment))
+            ProgressStyleSpec(
+                progress = progress.elapsedSeconds.coerceIn(0, total),
+                segments = listOf(total to REST_SEGMENT_COLOR),
+                points = emptyList()
+            )
         }
 
-        is NotificationProgress.Completed -> {
-            val segment =
-                Notification.ProgressStyle.Segment(1)
-                    .setColor(COMPLETED_SEGMENT_COLOR)
-            Notification.ProgressStyle()
-                .setProgress(1)
-                .setProgressSegments(listOf(segment))
-        }
+        is NotificationProgress.Completed ->
+            ProgressStyleSpec(
+                progress = 1,
+                segments = listOf(1 to COMPLETED_SEGMENT_COLOR),
+                points = emptyList()
+            )
     }
 
     private fun findActiveSegmentIndex(exerciseSetCounts: List<Int>, completedSets: Int): Int {
@@ -184,20 +211,16 @@ class TrainingSessionNotificationBuilder(
         return exerciseSetCounts.lastIndex
     }
 
-    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
-    private fun buildExerciseBoundaryPoints(
+    private fun buildExerciseBoundaryPointPositions(
         exerciseSetCounts: List<Int>,
         totalSets: Int
-    ): List<Notification.ProgressStyle.Point> {
+    ): List<Int> {
         var cumulative = 0
         return buildList {
             exerciseSetCounts.dropLast(1).forEach { setCount ->
                 cumulative += setCount
                 if (cumulative in 1 until totalSets) {
-                    add(
-                        Notification.ProgressStyle.Point(cumulative)
-                            .setColor(MILESTONE_POINT_COLOR)
-                    )
+                    add(cumulative)
                 }
             }
         }
@@ -206,7 +229,7 @@ class TrainingSessionNotificationBuilder(
     private fun buildCompatNotification(content: NotificationContent): Notification {
         val builder =
             NotificationCompat.Builder(context, content.channelId)
-                .setSmallIcon(R.drawable.exercise_default)
+                .setSmallIcon(R.drawable.ic_workout_notification)
                 .setContentTitle(content.title)
                 .setContentText(content.text)
                 .setCategory(NotificationCompat.CATEGORY_WORKOUT)
@@ -303,7 +326,19 @@ class TrainingSessionNotificationBuilder(
                     ongoing = true,
                     onlyAlertOnce = true,
                     accentColor = if (isOvertime) OVERTIME_ACCENT_COLOR else null,
-                    highlightActiveSegmentColor = if (isOvertime) OVERTIME_ACCENT_COLOR else null
+                    highlightActiveSegmentColor = if (isOvertime) OVERTIME_ACCENT_COLOR else null,
+                    shortCriticalText =
+                    when {
+                        isOvertime ->
+                            context.getString(R.string.notification_subtext_overtime)
+                        uiState.timer is NotificationTimer.None && uiState.totalSets > 0 ->
+                            context.getString(
+                                R.string.session_set_progress_format,
+                                uiState.currentSet,
+                                uiState.totalSets
+                            )
+                        else -> null
+                    }
                 )
             }
 
@@ -318,7 +353,7 @@ class TrainingSessionNotificationBuilder(
                     actions =
                     listOf(
                         ActionItem(
-                            action = TrainingNotificationAction.SKIP,
+                            action = TrainingNotificationAction.SKIP_REST,
                             iconRes = R.drawable.ic_skip,
                             label = context.getString(R.string.notification_action_skip_rest)
                         )
@@ -435,7 +470,7 @@ class TrainingSessionNotificationBuilder(
             )
             add(
                 ActionItem(
-                    action = TrainingNotificationAction.SKIP,
+                    action = TrainingNotificationAction.SKIP_EXERCISE,
                     iconRes = R.drawable.ic_skip,
                     label = context.getString(R.string.notification_action_skip)
                 )
@@ -466,18 +501,21 @@ class TrainingSessionNotificationBuilder(
         }
     }
 
-    private fun createActionPendingIntent(action: TrainingNotificationAction): PendingIntent {
-        val intent =
-            Intent(context, TrainingNotificationActionReceiver::class.java).apply {
-                this.action = action.intentAction
+    private fun createActionPendingIntent(action: TrainingNotificationAction): PendingIntent =
+        synchronized(actionPendingIntents) {
+            actionPendingIntents.getOrPut(action) {
+                val intent =
+                    Intent(context, TrainingNotificationActionReceiver::class.java).apply {
+                        this.action = action.intentAction
+                    }
+                PendingIntent.getBroadcast(
+                    context,
+                    action.requestCode,
+                    intent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                )
             }
-        return PendingIntent.getBroadcast(
-            context,
-            action.requestCode,
-            intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-    }
+        }
 
     private data class NotificationContent(
         val channelId: String,
@@ -491,7 +529,8 @@ class TrainingSessionNotificationBuilder(
         val autoCancel: Boolean = false,
         val onlyAlertOnce: Boolean = true,
         val accentColor: Int? = null,
-        val highlightActiveSegmentColor: Int? = null
+        val highlightActiveSegmentColor: Int? = null,
+        val shortCriticalText: String? = null
     )
 
     private data class ChronometerConfig(val baseTimeEpochMillis: Long, val countDown: Boolean)

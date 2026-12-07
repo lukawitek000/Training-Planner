@@ -10,27 +10,41 @@ class RestTimerAlarmScheduler(
     private val context: Context,
     private val alarmManager: AlarmManager
 ) {
-    fun scheduleRestFinished(triggerAtEpochMillis: Long, nextExerciseName: String) {
+    fun scheduleRestFinished(triggerAtElapsedMillis: Long, nextExerciseName: String) {
         val pendingIntent = createPendingIntent(nextExerciseName)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             !alarmManager.canScheduleExactAlarms()
         ) {
             alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAtEpochMillis,
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                triggerAtElapsedMillis,
                 pendingIntent
             )
         } else {
             alarmManager.setExactAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAtEpochMillis,
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                triggerAtElapsedMillis,
                 pendingIntent
             )
         }
     }
 
     fun cancel() {
-        alarmManager.cancel(createPendingIntent(nextExerciseName = null))
+        val intent =
+            Intent(context, RestTimerAlarmReceiver::class.java).apply {
+                action = ACTION_REST_FINISHED
+            }
+        val existing =
+            PendingIntent.getBroadcast(
+                context,
+                REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE
+            )
+        if (existing != null) {
+            alarmManager.cancel(existing)
+            existing.cancel()
+        }
     }
 
     private fun createPendingIntent(nextExerciseName: String?): PendingIntent {

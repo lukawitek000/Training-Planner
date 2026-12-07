@@ -68,12 +68,19 @@ internal class ExercisePhase(
             }
 
             is SessionCommand.Exercise.UpdateHoldDuration -> {
-                exercise.updateConfig { it.copy(holdTime = command.duration) }
-                timer.changeTime(duration = command.duration)
+                if (command.duration <= Duration.ZERO) {
+                    exercise.updateConfig { it.copy(holdTime = null) }
+                    timer.clear()
+                } else {
+                    exercise.updateConfig { it.copy(holdTime = command.duration) }
+                    timer.changeTime(duration = command.duration)
+                }
             }
 
             is SessionCommand.Exercise.StartTimer -> {
-                timer.start()
+                if (timer.state.value is TimerState.Ready) {
+                    timer.start()
+                }
             }
 
             is SessionCommand.Exercise.ResetTimer -> {

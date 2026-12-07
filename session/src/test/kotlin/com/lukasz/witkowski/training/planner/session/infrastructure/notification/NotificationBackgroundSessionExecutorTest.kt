@@ -41,6 +41,8 @@ class NotificationBackgroundSessionExecutorTest {
                 notificationStateMapper = mapper,
                 notificationController = notificationController,
                 restTimerAlarmScheduler = restTimerAlarmScheduler,
+                timeProvider = timeProvider,
+                tryClaimRestFinishedAlert = { false },
                 dispatcher = dispatcher
             )
 
@@ -75,7 +77,7 @@ class NotificationBackgroundSessionExecutorTest {
             )
         }
 
-        val restEndEpoch = timeProvider.currentInstant().toEpochMilliseconds() + 60_000L
+        val restEndElapsed = timeProvider.elapsedTimeMillis() + 60_000L
         stateFlow.value =
             TrainingSessionState.RestTimeState(
                 nextExercise = exercise,
@@ -89,7 +91,7 @@ class NotificationBackgroundSessionExecutorTest {
             notificationController.update(match { it is TrainingNotificationUiState.Rest })
         }
         verify(exactly = 1) {
-            restTimerAlarmScheduler.scheduleRestFinished(restEndEpoch, "Bench Press")
+            restTimerAlarmScheduler.scheduleRestFinished(restEndElapsed, "Bench Press")
         }
 
         stateFlow.value =
@@ -144,13 +146,15 @@ class NotificationBackgroundSessionExecutorTest {
                     notificationStateMapper = mapper,
                     notificationController = notificationController,
                     restTimerAlarmScheduler = restTimerAlarmScheduler,
+                    timeProvider = timeProvider,
+                    tryClaimRestFinishedAlert = { true },
                     dispatcher = dispatcher
                 )
 
             executor.startExecution()
             testScheduler.advanceUntilIdle()
 
-            // Rest -> ActiveExercise auto-advance must NOT cancel the rest alert
+            // Rest -> ActiveExercise auto-advance fires rest alert when claimed
             stateFlow.value =
                 TrainingSessionState.ExerciseState(
                     sessionExercise = exercise,
@@ -158,6 +162,7 @@ class NotificationBackgroundSessionExecutorTest {
                     progress = progress
                 )
             testScheduler.advanceUntilIdle()
+            verify(exactly = 1) { notificationController.showRestFinishedAlert("Plank") }
             verify(exactly = 1) { notificationController.cancelRestAlert() } // only from Rest state
 
             // Running -> Overflow triggers hold alert once; subsequent Overflow ticks do not repeat

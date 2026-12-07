@@ -3,6 +3,7 @@ package com.lukasz.witkowski.training.planner.session.application
 import com.lukasz.witkowski.training.planner.session.domain.SessionCompletedListener
 import com.lukasz.witkowski.training.planner.session.domain.models.SessionRpe
 import com.lukasz.witkowski.training.planner.session.domain.models.SetEffort
+import com.lukasz.witkowski.training.planner.session.domain.models.TrainingStatistics
 import com.lukasz.witkowski.training.planner.session.domain.session.SessionCommand
 import com.lukasz.witkowski.training.planner.session.domain.session.StraightSetsPolicy
 import com.lukasz.witkowski.training.planner.session.domain.session.TrainingSession
@@ -93,7 +94,10 @@ class TrainingSessionService internal constructor(
     private var eagerSaveJob: Job? = null
     private val rehydrationMutex = Mutex()
     private val persistMutex = Mutex()
+    private val summarySaveMutex = Mutex()
+    private val sessionLifecycleLock = Any()
     private val sessionGeneration = AtomicLong(0L)
+    private val lastRestAlertShownToken = AtomicLong(0L)
     private val persistRequests = Channel<Long>(Channel.CONFLATED)
 
     @Volatile
@@ -120,9 +124,11 @@ class TrainingSessionService internal constructor(
                 initialValue = TrainingSessionState.IdleState
             )
 
+    @Volatile
     var trainingPlan: TrainingPlan? = null
         private set
 
+    @Volatile
     var activeTrainingPlanId: TrainingPlanId? = null
         private set
 
@@ -157,44 +163,52 @@ class TrainingSessionService internal constructor(
                     activeSessionRepository.load()
                 } ?: return@withLock null
 
-            if (sessionGeneration.get() != genBeforeLoad || hasActiveSession) {
-                return@withLock activeTrainingPlanId?.let {
-                    RehydrationResult(
-                        trainingPlanId = it,
-                        wasRehydratedFromDisk = false,
-                        restoredFromExpiredRest = false
+            val restoredFromExpiredRest = snapshot.isExpiredRest(timeProvider)
+            var earlyReturn: RehydrationResult? = null
+            synchronized(sessionLifecycleLock) {
+                if (sessionGeneration.get() != genBeforeLoad || hasActiveSession) {
+                    earlyReturn =
+                        activeTrainingPlanId?.let {
+                            RehydrationResult(
+                                trainingPlanId = it,
+                                wasRehydratedFromDisk = false,
+                                restoredFromExpiredRest = false
+                            )
+                        }
+                    return@synchronized
+                }
+
+                val newGen = sessionGeneration.incrementAndGet()
+                lastRestAlertShownToken.set(0L)
+                summaryPersisted = snapshot.summaryPersisted
+
+                currentSessionScope?.cancel()
+                val newSessionScope =
+                    CoroutineScope(
+                        SupervisorJob(serviceScope.coroutineContext.job) + backgroundDispatcher
                     )
+                currentSessionScope = newSessionScope
+                eagerSaveJob = null
+                activeTrainingPlanId = snapshot.trainingPlanId
+
+                trainingSession =
+                    TrainingSessionFactory.restore(
+                        snapshot = snapshot,
+                        statisticsRecorder = sessionStatisticsRecorder,
+                        timeProvider = timeProvider,
+                        timerFactory = timerFactory,
+                        scope = newSessionScope,
+                        onStateMutated = ::persistActiveSessionAsync
+                    )
+                activeSession.value = trainingSession
+                val skipEagerSave =
+                    snapshot.phase is PersistedPhase.Summary && snapshot.summaryPersisted
+                if (!skipEagerSave) {
+                    observeSummaryEagerSave(trainingSession, newSessionScope, newGen)
                 }
             }
+            if (earlyReturn != null) return@withLock earlyReturn
 
-            val newGen = sessionGeneration.incrementAndGet()
-            summaryPersisted = snapshot.summaryPersisted
-            val restoredFromExpiredRest = snapshot.isExpiredRest(timeProvider)
-
-            currentSessionScope?.cancel()
-            val newSessionScope =
-                CoroutineScope(
-                    SupervisorJob(serviceScope.coroutineContext.job) + backgroundDispatcher
-                )
-            currentSessionScope = newSessionScope
-            eagerSaveJob = null
-            activeTrainingPlanId = snapshot.trainingPlanId
-
-            trainingSession =
-                TrainingSessionFactory.restore(
-                    snapshot = snapshot,
-                    statisticsRecorder = sessionStatisticsRecorder,
-                    timeProvider = timeProvider,
-                    timerFactory = timerFactory,
-                    scope = newSessionScope,
-                    onStateMutated = ::persistActiveSessionAsync
-                )
-            activeSession.value = trainingSession
-            val skipEagerSave =
-                snapshot.phase is PersistedPhase.Summary && snapshot.summaryPersisted
-            if (!skipEagerSave) {
-                observeSummaryEagerSave(trainingSession, newSessionScope, newGen)
-            }
             backgroundSessionExecutor.startExecution()
             trainingSessionState.first { it !is TrainingSessionState.IdleState }
             if (restoredFromExpiredRest) {
@@ -214,68 +228,88 @@ class TrainingSessionService internal constructor(
     }
 
     fun startTraining(trainingPlan: TrainingPlan) {
-        val newGen = sessionGeneration.incrementAndGet()
-        summaryPersisted = false
-        currentSessionScope?.cancel()
-        val newSessionScope =
-            CoroutineScope(
-                SupervisorJob(serviceScope.coroutineContext.job) + backgroundDispatcher
-            )
-        currentSessionScope = newSessionScope
+        val startedSession =
+            synchronized(sessionLifecycleLock) {
+                val newGen = sessionGeneration.incrementAndGet()
+                lastRestAlertShownToken.set(0L)
+                summaryPersisted = false
+                currentSessionScope?.cancel()
+                val newSessionScope =
+                    CoroutineScope(
+                        SupervisorJob(serviceScope.coroutineContext.job) + backgroundDispatcher
+                    )
+                currentSessionScope = newSessionScope
 
-        eagerSaveJob = null
-        this.trainingPlan = trainingPlan
-        this.activeTrainingPlanId = trainingPlan.id
+                eagerSaveJob = null
+                this.trainingPlan = trainingPlan
+                this.activeTrainingPlanId = trainingPlan.id
 
-        trainingSession =
-            TrainingSessionFactory.create(
-                trainingPlan = trainingPlan,
-                policy = trainingSetsStrategy,
-                statisticsRecorder = sessionStatisticsRecorder,
-                timeProvider = timeProvider,
-                timerFactory = timerFactory,
-                scope = newSessionScope,
-                onStateMutated = ::persistActiveSessionAsync
-            )
-        activeSession.value = trainingSession
-        observeSummaryEagerSave(trainingSession, newSessionScope, newGen)
-
-        trainingSession.start()
+                val session =
+                    TrainingSessionFactory.create(
+                        trainingPlan = trainingPlan,
+                        policy = trainingSetsStrategy,
+                        statisticsRecorder = sessionStatisticsRecorder,
+                        timeProvider = timeProvider,
+                        timerFactory = timerFactory,
+                        scope = newSessionScope,
+                        onStateMutated = ::persistActiveSessionAsync
+                    )
+                trainingSession = session
+                activeSession.value = session
+                observeSummaryEagerSave(session, newSessionScope, newGen)
+                session
+            }
+        startedSession.start()
         backgroundSessionExecutor.startExecution()
     }
 
     fun finishWorkout() {
-        val session = activeSession.value ?: return
-        val summaryState = session.state.value as? TrainingSessionState.SummaryState
-        val statistics = summaryState?.statistics ?: return
-        val rpe = summaryState.selectedOverallRpe
-        val note = summaryState.notes.ifBlank { null }
-        val alreadySaved = summaryPersisted
-        val pendingEagerSaveJob = eagerSaveJob
+        val (session, statistics, rpe, note, alreadySaved, pendingEagerSaveJob, clearedGen) =
+            synchronized(sessionLifecycleLock) {
+                val session = activeSession.value ?: return
+                val summaryState =
+                    session.state.value as? TrainingSessionState.SummaryState ?: return
+                val statistics = summaryState.statistics
+                val rpe = summaryState.selectedOverallRpe
+                val note = summaryState.notes.ifBlank { null }
+                val alreadySaved = summaryPersisted
+                val pendingEagerSaveJob = eagerSaveJob
 
-        val clearedGen = sessionGeneration.incrementAndGet()
-        currentSessionScope?.cancel()
-        currentSessionScope = null
-        eagerSaveJob = null
-        activeSession.value = null
-        this.trainingPlan = null
-        this.activeTrainingPlanId = null
-        summaryPersisted = false
+                val clearedGen = sessionGeneration.incrementAndGet()
+                lastRestAlertShownToken.set(0L)
+                currentSessionScope?.cancel()
+                currentSessionScope = null
+                eagerSaveJob = null
+                activeSession.value = null
+                this.trainingPlan = null
+                this.activeTrainingPlanId = null
+                summaryPersisted = false
+                FinishParams(
+                    session = session,
+                    statistics = statistics,
+                    rpe = rpe,
+                    note = note,
+                    alreadySaved = alreadySaved,
+                    pendingEagerSaveJob = pendingEagerSaveJob,
+                    clearedGen = clearedGen
+                )
+            }
 
         session.complete()
         backgroundSessionExecutor.stopExecution()
 
         serviceScope.launch(ioDispatcher) {
-            if (pendingEagerSaveJob != null) {
-                pendingEagerSaveJob.join()
-            } else if (!alreadySaved) {
-                sessionCompletedListener.onSessionCompleted(statistics)
+            pendingEagerSaveJob?.join()
+            summarySaveMutex.withLock {
+                if (!alreadySaved) {
+                    sessionCompletedListener.onSessionCompleted(statistics)
+                }
+                sessionCompletedListener.onSessionMetadataUpdated(
+                    id = statistics.id,
+                    rpe = rpe,
+                    note = note
+                )
             }
-            sessionCompletedListener.onSessionMetadataUpdated(
-                id = statistics.id,
-                rpe = rpe,
-                note = note
-            )
             persistMutex.withLock {
                 if (sessionGeneration.get() == clearedGen) {
                     activeSessionRepository.clear()
@@ -333,17 +367,22 @@ class TrainingSessionService internal constructor(
     }
 
     fun endEarly() {
-        val session = requireActiveSession()
-        val clearedGen = sessionGeneration.incrementAndGet()
+        val (session, clearedGen) =
+            synchronized(sessionLifecycleLock) {
+                val session = requireActiveSession()
+                val clearedGen = sessionGeneration.incrementAndGet()
+                lastRestAlertShownToken.set(0L)
+                currentSessionScope?.cancel()
+                currentSessionScope = null
+                eagerSaveJob = null
+                activeSession.value = null
+                this.trainingPlan = null
+                this.activeTrainingPlanId = null
+                summaryPersisted = false
+                session to clearedGen
+            }
         session.endEarly()
         backgroundSessionExecutor.stopExecution()
-        currentSessionScope?.cancel()
-        currentSessionScope = null
-        eagerSaveJob = null
-        activeSession.value = null
-        this.trainingPlan = null
-        this.activeTrainingPlanId = null
-        summaryPersisted = false
         serviceScope.launch(ioDispatcher) {
             persistMutex.withLock {
                 if (sessionGeneration.get() == clearedGen) {
@@ -355,6 +394,20 @@ class TrainingSessionService internal constructor(
 
     fun handle(command: SessionCommand) {
         requireActiveSession().handle(command)
+    }
+
+    fun tryClaimRestFinishedAlert(): Boolean {
+        val token = activeSession.value?.naturalRestCompletedToken ?: return false
+        while (true) {
+            val claimed = lastRestAlertShownToken.get()
+            if (token <= claimed) return false
+            if (lastRestAlertShownToken.compareAndSet(claimed, token)) return true
+        }
+    }
+
+    suspend fun awaitSummaryEagerSave() {
+        eagerSaveJob?.join()
+        summarySaveMutex.withLock { }
     }
 
     suspend fun flushActiveSessionSnapshot() {
@@ -375,8 +428,11 @@ class TrainingSessionService internal constructor(
             .onEach { summaryState ->
                 eagerSaveJob =
                     serviceScope.launch(ioDispatcher) {
-                        sessionCompletedListener.onSessionCompleted(summaryState.statistics)
-                        if (sessionGeneration.get() == sessionGen) {
+                        summarySaveMutex.withLock {
+                            if (sessionGeneration.get() != sessionGen || summaryPersisted) {
+                                return@withLock
+                            }
+                            sessionCompletedListener.onSessionCompleted(summaryState.statistics)
                             summaryPersisted = true
                             persistRequests.trySend(sessionGen)
                         }
@@ -426,6 +482,16 @@ class TrainingSessionService internal constructor(
         }
         return trainingSession
     }
+
+    private data class FinishParams(
+        val session: TrainingSession,
+        val statistics: TrainingStatistics,
+        val rpe: SessionRpe?,
+        val note: String?,
+        val alreadySaved: Boolean,
+        val pendingEagerSaveJob: Job?,
+        val clearedGen: Long
+    )
 
     private companion object {
         const val REST_AUTO_ADVANCE_TIMEOUT_MS = 2_000L

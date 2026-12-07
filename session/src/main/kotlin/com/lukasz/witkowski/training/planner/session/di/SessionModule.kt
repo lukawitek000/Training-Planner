@@ -54,6 +54,10 @@ val sessionModule =
                 notificationStateMapper = get(),
                 notificationController = get(),
                 restTimerAlarmScheduler = get(),
+                timeProvider = get(),
+                tryClaimRestFinishedAlert = {
+                    get<TrainingSessionService>().tryClaimRestFinishedAlert()
+                },
                 dispatcher = backgroundDispatcher
             )
         }

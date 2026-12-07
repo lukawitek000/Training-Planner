@@ -2,6 +2,7 @@ package com.lukasz.witkowski.training.planner.session.domain.session
 
 import com.lukasz.witkowski.training.planner.session.domain.session.phases.IdlePhase
 import com.lukasz.witkowski.training.planner.session.domain.session.phases.NextPhaseProvider
+import com.lukasz.witkowski.training.planner.session.domain.session.phases.RestPhase
 import com.lukasz.witkowski.training.planner.session.domain.session.phases.SessionPhase
 import com.lukasz.witkowski.training.planner.session.domain.session.queue.ExerciseQueue
 import com.lukasz.witkowski.training.planner.session.domain.session.snapshot.ActiveSessionSnapshot
@@ -12,6 +13,7 @@ import com.lukasz.witkowski.training.planner.session.domain.session.statisticsre
 import com.lukasz.witkowski.training.planner.training.domain.TrainingExercise
 import com.lukasz.witkowski.training.planner.training.domain.TrainingPlan
 import com.lukasz.witkowski.training.planner.training.domain.TrainingPlanId
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +44,10 @@ internal class TrainingSession(
 ) {
     private val stateLock = Any()
     private val currentPhase = MutableStateFlow(initialPhase)
+    private val lastNaturalRestCompletedToken = AtomicLong(0L)
+
+    val naturalRestCompletedToken: Long
+        get() = lastNaturalRestCompletedToken.get()
 
     val state: StateFlow<TrainingSessionState> =
         currentPhase
@@ -59,7 +65,12 @@ internal class TrainingSession(
         currentPhase
             .flatMapLatest { it.hasAutoFinished }
             .filter { it }
-            .onEach { complete() }
+            .onEach {
+                if (currentPhase.value is RestPhase) {
+                    lastNaturalRestCompletedToken.incrementAndGet()
+                }
+                complete()
+            }
             .launchIn(scope)
     }
 

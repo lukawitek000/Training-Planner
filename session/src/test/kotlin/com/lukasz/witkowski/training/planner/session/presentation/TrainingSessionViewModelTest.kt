@@ -369,4 +369,45 @@ class TrainingSessionViewModelTest {
             restTime = 30.seconds
         )
     }
+
+    @Test
+    fun `cold start rehydration skips startTraining when ensureRehydrated returns planId`() =
+        runTest(testDispatcher) {
+            coEvery { trainingSessionService.ensureRehydrated() } returns trainingPlanId
+
+            val viewModel =
+                TrainingSessionViewModel(
+                    trainingPlanService = trainingPlanService,
+                    trainingSessionService = trainingSessionService,
+                    exerciseService = exerciseService,
+                    trainingPlanId = trainingPlanId
+                )
+            val collectJob = launch { viewModel.trainingSessionState.collect() }
+
+            trainingPlanFlow.value = TRAINING_PLAN
+            verify(exactly = 0) { trainingSessionService.startTraining(any()) }
+
+            viewModel.onIntent(SessionIntent.FinishWorkout)
+            verify(exactly = 1) { trainingSessionService.finishWorkout() }
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `empty training plan does not call startTraining`() = runTest(testDispatcher) {
+        coEvery { trainingSessionService.ensureRehydrated() } returns null
+        every { trainingSessionService.hasActiveSession } returns false
+
+        val viewModel =
+            TrainingSessionViewModel(
+                trainingPlanService = trainingPlanService,
+                trainingSessionService = trainingSessionService,
+                exerciseService = exerciseService,
+                trainingPlanId = trainingPlanId
+            )
+        val collectJob = launch { viewModel.trainingSessionState.collect() }
+
+        trainingPlanFlow.value = TRAINING_PLAN.copy(exercises = emptyList())
+        verify(exactly = 0) { trainingSessionService.startTraining(any()) }
+        collectJob.cancel()
+    }
 }

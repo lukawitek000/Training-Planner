@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import com.lukasz.witkowski.training.planner.session.application.TrainingSessionService
 import com.lukasz.witkowski.training.planner.session.domain.session.TrainingSessionState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import timber.log.Timber
 
 class RestTimerAlarmReceiver :
     BroadcastReceiver(),
@@ -51,8 +53,7 @@ class RestTimerAlarmReceiver :
                         if (initialState is TrainingSessionState.RestTimeState) {
                             withTimeoutOrNull(REST_TRANSITION_TIMEOUT_MS) {
                                 service.trainingSessionState.first {
-                                    it !is TrainingSessionState.RestTimeState &&
-                                        it !is TrainingSessionState.IdleState
+                                    it !is TrainingSessionState.RestTimeState
                                 }
                             } ?: service.trainingSessionState.value
                         } else {
@@ -61,9 +62,17 @@ class RestTimerAlarmReceiver :
 
                     if (settledState is TrainingSessionState.ExerciseState) {
                         service.flushActiveSessionSnapshot()
-                        controller.showRestFinishedAlert(nextExerciseName)
+                        if (outcome.restoredFromExpiredRest ||
+                            service.tryClaimRestFinishedAlert()
+                        ) {
+                            controller.showRestFinishedAlert(nextExerciseName)
+                        }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Timber.e(t, "Failed to handle rest timer alarm")
             } finally {
                 pendingResult.finish()
             }
