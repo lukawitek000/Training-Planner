@@ -1,6 +1,8 @@
 package com.lukasz.witkowski.training.planner.session.di
 
+import android.app.AlarmManager
 import android.app.NotificationManager
+import com.lukasz.witkowski.training.planner.session.application.ActiveSessionRepository
 import com.lukasz.witkowski.training.planner.session.application.BackgroundSessionExecutor
 import com.lukasz.witkowski.training.planner.session.application.TrainingSessionService
 import com.lukasz.witkowski.training.planner.session.domain.SessionCompletedListener
@@ -8,7 +10,11 @@ import com.lukasz.witkowski.training.planner.session.domain.session.StraightSets
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.CompositeStatisticsRecorder
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.SessionStatisticsRecorder
 import com.lukasz.witkowski.training.planner.session.domain.timer.TimerFactory
-import com.lukasz.witkowski.training.planner.session.infrastructure.ForegroundServiceBackgroundSessionExecutor
+import com.lukasz.witkowski.training.planner.session.infrastructure.db.ActiveSessionDatabase
+import com.lukasz.witkowski.training.planner.session.infrastructure.db.RoomActiveSessionRepository
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.NotificationBackgroundSessionExecutor
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.RestTimerAlarmScheduler
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.SessionWeightUnitProvider
 import com.lukasz.witkowski.training.planner.session.infrastructure.notification.TrainingNotificationChannelManager
 import com.lukasz.witkowski.training.planner.session.infrastructure.notification.TrainingNotificationUiStateMapper
 import com.lukasz.witkowski.training.planner.session.infrastructure.notification.TrainingSessionNotificationBuilder
@@ -27,13 +33,39 @@ val sessionModule =
     module {
         includes(dispatchersModule, timeModule)
 
-        single<BackgroundSessionExecutor> {
-            ForegroundServiceBackgroundSessionExecutor(
-                context = androidApplication(),
-                notificationController = get()
+        single { ActiveSessionDatabase.getInstance(androidApplication()) }
+        single { get<ActiveSessionDatabase>().activeSessionDao() }
+        single<ActiveSessionRepository> {
+            RoomActiveSessionRepository(
+                activeSessionDao = get(),
+                timeProvider = get()
             )
         }
-        single { TrainingNotificationUiStateMapper() }
+
+        single<BackgroundSessionExecutor> {
+            val backgroundDispatcher =
+                get<kotlinx.coroutines.CoroutineDispatcher>(
+                    named(CoroutineDispatcherQualifiers.DEFAULT)
+                )
+            NotificationBackgroundSessionExecutor(
+                sessionStateProvider = { get<TrainingSessionService>().trainingSessionState },
+                hasActiveSessionProvider = { get<TrainingSessionService>().hasActiveSession },
+                weightUnitProvider = getOrNull() ?: SessionWeightUnitProvider.Default,
+                notificationStateMapper = get(),
+                notificationController = get(),
+                restTimerAlarmScheduler = get(),
+                dispatcher = backgroundDispatcher
+            )
+        }
+        single {
+            val alarmManager =
+                requireNotNull(androidApplication().getSystemService(AlarmManager::class.java))
+            RestTimerAlarmScheduler(
+                context = androidApplication(),
+                alarmManager = alarmManager
+            )
+        }
+        single { TrainingNotificationUiStateMapper(timeProvider = get()) }
         single {
             val notificationManager =
                 requireNotNull(
@@ -87,7 +119,8 @@ val sessionModule =
                 backgroundDispatcher = backgroundDispatcher,
                 ioDispatcher = ioDispatcher,
                 sessionStatisticsRecorder = get(),
-                backgroundSessionExecutor = get()
+                backgroundSessionExecutor = get(),
+                activeSessionRepository = get()
             )
         }
 

@@ -3,15 +3,26 @@ package com.lukasz.witkowski.training.planner.session.infrastructure.notificatio
 import com.lukasz.witkowski.training.planner.session.domain.session.TrainingSessionState
 import com.lukasz.witkowski.training.planner.session.domain.session.queue.ExerciseQueueProgress
 import com.lukasz.witkowski.training.planner.session.domain.timer.TimerState
+import com.lukasz.witkowski.training.planner.shared.time.SystemTimeProvider
+import com.lukasz.witkowski.training.planner.shared.time.TimeProvider
 import com.lukasz.witkowski.training.planner.shared.utils.WeightUnit
+import kotlin.math.abs
 import kotlin.time.Duration
 
-class TrainingNotificationUiStateMapper {
+class TrainingNotificationUiStateMapper(
+    private val timeProvider: TimeProvider = SystemTimeProvider()
+) {
+    private var latchedRunningEndEpochMillis: Long? = null
+    private var latchedOverflowStartEpochMillis: Long? = null
+
     fun map(
         state: TrainingSessionState,
         weightUnit: WeightUnit = WeightUnit.KG
     ): TrainingNotificationUiState = when (state) {
-        is TrainingSessionState.IdleState -> TrainingNotificationUiState.Idle
+        is TrainingSessionState.IdleState -> {
+            clearTimerLatches()
+            TrainingNotificationUiState.Idle
+        }
         is TrainingSessionState.ExerciseState -> {
             val config = state.sessionExercise.currentConfig
             TrainingNotificationUiState.ActiveExercise(
@@ -34,10 +45,36 @@ class TrainingNotificationUiStateMapper {
                 timer = mapTimer(state.timerState),
                 progress = mapRestProgress(state.totalRestTime, state.timerState)
             )
-        is TrainingSessionState.SummaryState ->
+        is TrainingSessionState.SummaryState -> {
+            clearTimerLatches()
             TrainingNotificationUiState.Summary(
                 progress = NotificationProgress.Completed
             )
+        }
+    }
+
+    private fun mapRestProgress(
+        totalRestTime: Duration,
+        timerState: TimerState
+    ): NotificationProgress.RestCountdown? {
+        if (totalRestTime <= Duration.ZERO) return null
+        val totalSeconds = totalRestTime.inWholeSeconds.toInt().coerceAtLeast(1)
+        val elapsedSeconds =
+            when (timerState) {
+                is TimerState.Running -> {
+                    val remainingMillis = timerState.remaining.inWholeMilliseconds.coerceAtLeast(0L)
+                    val remainingSeconds = ((remainingMillis + 999L) / 1000L).toInt()
+                    (totalSeconds - remainingSeconds).coerceIn(0, totalSeconds)
+                }
+                is TimerState.OverflowRunning,
+                is TimerState.Finished -> totalSeconds
+                is TimerState.Ready,
+                is TimerState.NotSet -> 0
+            }
+        return NotificationProgress.RestCountdown(
+            elapsedSeconds = elapsedSeconds,
+            totalSeconds = totalSeconds
+        )
     }
 
     private fun mapWorkoutProgress(
@@ -70,52 +107,61 @@ class TrainingNotificationUiStateMapper {
         )
     }
 
-    private fun mapRestProgress(
-        totalRestTime: Duration,
-        timerState: TimerState
-    ): NotificationProgress.RestCountdown? {
-        val totalSeconds = totalRestTime.inWholeSeconds.toInt()
-        if (totalSeconds <= 0) return null
-        val elapsedSeconds =
-            when (timerState) {
-                is TimerState.Running ->
-                    (totalSeconds - ceilSeconds(timerState.remaining).toInt())
-                        .coerceIn(0, totalSeconds)
-                is TimerState.OverflowRunning,
-                is TimerState.Finished -> totalSeconds
-                is TimerState.Ready,
-                is TimerState.NotSet -> 0
-            }
-        return NotificationProgress.RestCountdown(
-            elapsedSeconds = elapsedSeconds,
-            totalSeconds = totalSeconds
-        )
-    }
-
     private fun mapTimer(timerState: TimerState): NotificationTimer = when (timerState) {
-        is TimerState.NotSet -> NotificationTimer.None
-        is TimerState.Ready ->
+        is TimerState.NotSet -> {
+            clearTimerLatches()
+            NotificationTimer.None
+        }
+        is TimerState.Ready -> {
+            clearTimerLatches()
             NotificationTimer.Ready(
                 totalSeconds = timerState.duration.inWholeSeconds.coerceAtLeast(0L)
             )
-        is TimerState.Running ->
-            NotificationTimer.Running(
-                remainingSeconds = ceilSeconds(timerState.remaining)
-            )
-        is TimerState.OverflowRunning ->
-            NotificationTimer.Overflow(
-                overflowSeconds = timerState.overflow.absoluteValue.inWholeSeconds
-            )
-        is TimerState.Finished -> NotificationTimer.Finished
+        }
+        is TimerState.Running -> {
+            latchedOverflowStartEpochMillis = null
+            val candidateEnd =
+                timeProvider.currentInstant().toEpochMilliseconds() +
+                    timerState.remaining.inWholeMilliseconds.coerceAtLeast(0L)
+            val latched = latchedRunningEndEpochMillis
+            val endEpochMillis =
+                if (latched != null &&
+                    abs(candidateEnd - latched) <= ANCHOR_DRIFT_TOLERANCE_MS
+                ) {
+                    latched
+                } else {
+                    candidateEnd.also { latchedRunningEndEpochMillis = it }
+                }
+            NotificationTimer.Running(endTimeEpochMillis = endEpochMillis)
+        }
+        is TimerState.OverflowRunning -> {
+            latchedRunningEndEpochMillis = null
+            val candidateStart =
+                timeProvider.currentInstant().toEpochMilliseconds() -
+                    timerState.overflow.absoluteValue.inWholeMilliseconds
+            val latched = latchedOverflowStartEpochMillis
+            val startEpochMillis =
+                if (latched != null &&
+                    abs(candidateStart - latched) <= ANCHOR_DRIFT_TOLERANCE_MS
+                ) {
+                    latched
+                } else {
+                    candidateStart.also { latchedOverflowStartEpochMillis = it }
+                }
+            NotificationTimer.Overflow(startTimeEpochMillis = startEpochMillis)
+        }
+        is TimerState.Finished -> {
+            clearTimerLatches()
+            NotificationTimer.Finished
+        }
     }
 
-    private fun ceilSeconds(duration: Duration): Long = if (duration <= Duration.ZERO) {
-        0L
-    } else {
-        (duration.inWholeMilliseconds + MILLIS_PER_SECOND - 1L) / MILLIS_PER_SECOND
+    private fun clearTimerLatches() {
+        latchedRunningEndEpochMillis = null
+        latchedOverflowStartEpochMillis = null
     }
 
     private companion object {
-        const val MILLIS_PER_SECOND = 1000L
+        const val ANCHOR_DRIFT_TOLERANCE_MS = 2_000L
     }
 }

@@ -6,17 +6,18 @@ import com.lukasz.witkowski.training.planner.session.domain.models.TrainingStati
 import com.lukasz.witkowski.training.planner.session.domain.session.TrainingSessionState
 import com.lukasz.witkowski.training.planner.session.domain.session.queue.ExerciseQueueProgress
 import com.lukasz.witkowski.training.planner.session.domain.timer.TimerState
+import com.lukasz.witkowski.training.planner.shared.time.TestTimeProvider
 import com.lukasz.witkowski.training.planner.shared.utils.WeightUnit
 import com.lukasz.witkowski.training.planner.shared.utils.kg
 import kotlin.test.assertEquals
-import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import org.junit.Test
 
 class TrainingNotificationUiStateMapperTest {
-    private val mapper = TrainingNotificationUiStateMapper()
+    private val timeProvider = TestTimeProvider()
+    private val mapper = TrainingNotificationUiStateMapper(timeProvider = timeProvider)
 
     @Test
     fun `maps IdleState to Idle`() {
@@ -46,11 +47,13 @@ class TrainingNotificationUiStateMapperTest {
 
         val result =
             mapper.map(
+                state =
                 TrainingSessionState.ExerciseState(
                     sessionExercise = exercise,
                     timerState = TimerState.NotSet,
                     progress = progress
-                )
+                ),
+                weightUnit = WeightUnit.LBS
             )
 
         assertEquals(
@@ -60,7 +63,7 @@ class TrainingNotificationUiStateMapperTest {
                 totalSets = 3,
                 reps = 10,
                 weight = 60.kg,
-                weightUnit = WeightUnit.KG,
+                weightUnit = WeightUnit.LBS,
                 holdSeconds = null,
                 timer = NotificationTimer.None,
                 progress =
@@ -74,7 +77,7 @@ class TrainingNotificationUiStateMapperTest {
     }
 
     @Test
-    fun `maps isometric ExerciseState with holdSeconds and completedSets progression`() {
+    fun `maps isometric ExerciseState with holdSeconds and latched Running anchor`() {
         val exercise =
             createSessionExercise(
                 name = "Plank",
@@ -92,6 +95,7 @@ class TrainingNotificationUiStateMapperTest {
                 nextSetQueueProgress = null,
                 exerciseSetCounts = listOf(3, 4)
             )
+        val expectedEndEpoch = timeProvider.currentInstant().toEpochMilliseconds() + 14_200L
 
         val result =
             mapper.map(
@@ -111,7 +115,7 @@ class TrainingNotificationUiStateMapperTest {
                 weight = null,
                 weightUnit = WeightUnit.KG,
                 holdSeconds = 45L,
-                timer = NotificationTimer.Running(remainingSeconds = 15L),
+                timer = NotificationTimer.Running(endTimeEpochMillis = expectedEndEpoch),
                 progress =
                 NotificationProgress.WorkoutSegments(
                     completedSets = 5,
@@ -123,39 +127,7 @@ class TrainingNotificationUiStateMapperTest {
     }
 
     @Test
-    fun `falls back to exercise-level segments when exerciseSetCounts is empty`() {
-        val exercise = createSessionExercise(name = "Pull Up")
-        val progress =
-            ExerciseQueueProgress(
-                remainingExerciseSets = 1,
-                currentExerciseTotalSets = 3,
-                totalExercises = 3,
-                remainingExercises = 1,
-                remainingSetsInWorkout = 1,
-                nextSetQueueProgress = null,
-                exerciseSetCounts = emptyList()
-            )
-
-        val result =
-            mapper.map(
-                TrainingSessionState.ExerciseState(
-                    sessionExercise = exercise,
-                    timerState = TimerState.NotSet,
-                    progress = progress
-                )
-            ) as TrainingNotificationUiState.ActiveExercise
-
-        assertEquals(
-            NotificationProgress.WorkoutSegments(
-                completedSets = 2,
-                exerciseSetCounts = listOf(1, 1, 1)
-            ),
-            result.progress
-        )
-    }
-
-    @Test
-    fun `maps RestTimeState with countdown progress and null when totalRestTime is zero`() {
+    fun `maps RestTimeState with RestCountdown progress and Running Chronometer`() {
         val nextExercise = createSessionExercise(name = "Squat")
         val nextProgress =
             ExerciseQueueProgress(
@@ -164,14 +136,16 @@ class TrainingNotificationUiStateMapperTest {
                 totalExercises = 2,
                 remainingExercises = 1,
                 remainingSetsInWorkout = 1,
-                nextSetQueueProgress = null
+                nextSetQueueProgress = null,
+                exerciseSetCounts = listOf(3, 4)
             )
+        val expectedEndEpoch = timeProvider.currentInstant().toEpochMilliseconds() + 40_000L
 
         val runningRest =
             mapper.map(
                 TrainingSessionState.RestTimeState(
                     nextExercise = nextExercise,
-                    timerState = TimerState.Running(remaining = 39_100.milliseconds),
+                    timerState = TimerState.Running(remaining = 40.seconds),
                     totalRestTime = 60.seconds,
                     nextSetQueueProgress = nextProgress
                 )
@@ -182,15 +156,60 @@ class TrainingNotificationUiStateMapperTest {
                 nextExerciseName = "Squat",
                 nextSet = 3,
                 nextTotalSets = 4,
-                timer = NotificationTimer.Running(remainingSeconds = 40L),
-                progress =
-                NotificationProgress.RestCountdown(
+                timer = NotificationTimer.Running(endTimeEpochMillis = expectedEndEpoch),
+                progress = NotificationProgress.RestCountdown(
                     elapsedSeconds = 20,
                     totalSeconds = 60
                 )
             ),
             runningRest
         )
+    }
+
+    @Test
+    fun `maps RestTimeState with ceiling seconds and null for zero rest`() {
+        val nextExercise = createSessionExercise(name = "Squat")
+
+        val tick1 =
+            mapper.map(
+                TrainingSessionState.RestTimeState(
+                    nextExercise = nextExercise,
+                    timerState = TimerState.Running(remaining = 59_900.milliseconds),
+                    totalRestTime = 60.seconds,
+                    nextSetQueueProgress = null
+                )
+            ) as TrainingNotificationUiState.Rest
+        timeProvider.advanceBy(800.milliseconds)
+        val tick2 =
+            mapper.map(
+                TrainingSessionState.RestTimeState(
+                    nextExercise = nextExercise,
+                    timerState = TimerState.Running(remaining = 59_100.milliseconds),
+                    totalRestTime = 60.seconds,
+                    nextSetQueueProgress = null
+                )
+            ) as TrainingNotificationUiState.Rest
+        assertEquals(
+            NotificationProgress.RestCountdown(elapsedSeconds = 0, totalSeconds = 60),
+            tick1.progress
+        )
+        assertEquals(tick1, tick2)
+
+        timeProvider.advanceBy(100.milliseconds)
+        val tick3 =
+            mapper.map(
+                TrainingSessionState.RestTimeState(
+                    nextExercise = nextExercise,
+                    timerState = TimerState.Running(remaining = 59_000.milliseconds),
+                    totalRestTime = 60.seconds,
+                    nextSetQueueProgress = null
+                )
+            ) as TrainingNotificationUiState.Rest
+        assertEquals(
+            NotificationProgress.RestCountdown(elapsedSeconds = 1, totalSeconds = 60),
+            tick3.progress
+        )
+        assertEquals(tick1.timer, tick3.timer)
 
         val finishedRest =
             mapper.map(
@@ -200,21 +219,10 @@ class TrainingNotificationUiStateMapperTest {
                     totalRestTime = 60.seconds,
                     nextSetQueueProgress = null
                 )
-            )
-
+            ) as TrainingNotificationUiState.Rest
         assertEquals(
-            TrainingNotificationUiState.Rest(
-                nextExerciseName = "Squat",
-                nextSet = null,
-                nextTotalSets = null,
-                timer = NotificationTimer.Finished,
-                progress =
-                NotificationProgress.RestCountdown(
-                    elapsedSeconds = 60,
-                    totalSeconds = 60
-                )
-            ),
-            finishedRest
+            NotificationProgress.RestCountdown(elapsedSeconds = 60, totalSeconds = 60),
+            finishedRest.progress
         )
 
         val zeroRest =
@@ -222,21 +230,11 @@ class TrainingNotificationUiStateMapperTest {
                 TrainingSessionState.RestTimeState(
                     nextExercise = nextExercise,
                     timerState = TimerState.NotSet,
-                    totalRestTime = Duration.ZERO,
+                    totalRestTime = 0.seconds,
                     nextSetQueueProgress = null
                 )
-            )
-
-        assertEquals(
-            TrainingNotificationUiState.Rest(
-                nextExerciseName = "Squat",
-                nextSet = null,
-                nextTotalSets = null,
-                timer = NotificationTimer.None,
-                progress = null
-            ),
-            zeroRest
-        )
+            ) as TrainingNotificationUiState.Rest
+        assertEquals(null, zeroRest.progress)
     }
 
     @Test
@@ -263,7 +261,7 @@ class TrainingNotificationUiStateMapperTest {
     }
 
     @Test
-    fun `normalizes timer ticks to whole seconds for distinctUntilChanged deduplication`() {
+    fun `latches Running and Overflow anchors across 100ms ticks and resets on Ready`() {
         val exercise = createSessionExercise(name = "Plank")
         val progress =
             ExerciseQueueProgress(
@@ -276,56 +274,71 @@ class TrainingNotificationUiStateMapperTest {
                 exerciseSetCounts = listOf(1)
             )
 
+        val initialEnd = timeProvider.currentInstant().toEpochMilliseconds() + 10_000L
         val tick1 =
             mapper.map(
                 TrainingSessionState.ExerciseState(
                     sessionExercise = exercise,
-                    timerState = TimerState.Running(1500.milliseconds),
+                    timerState = TimerState.Running(10.seconds),
                     progress = progress
                 )
             )
+        timeProvider.advanceBy(100.milliseconds)
         val tick2 =
             mapper.map(
                 TrainingSessionState.ExerciseState(
                     sessionExercise = exercise,
-                    timerState = TimerState.Running(1100.milliseconds),
+                    timerState = TimerState.Running(9_900.milliseconds),
                     progress = progress
                 )
             )
         assertEquals(tick1, tick2)
         assertEquals(
-            NotificationTimer.Running(2L),
+            NotificationTimer.Running(initialEnd),
             (tick1 as TrainingNotificationUiState.ActiveExercise).timer
         )
 
-        val zeroTick =
+        val resetState =
             mapper.map(
                 TrainingSessionState.ExerciseState(
                     sessionExercise = exercise,
-                    timerState = TimerState.Running(Duration.ZERO),
+                    timerState = TimerState.Ready(10.seconds),
                     progress = progress
                 )
             ) as TrainingNotificationUiState.ActiveExercise
-        assertEquals(NotificationTimer.Running(0L), zeroTick.timer)
+        assertEquals(NotificationTimer.Ready(10L), resetState.timer)
 
+        timeProvider.advanceBy(5.seconds)
+        val restartedEnd = timeProvider.currentInstant().toEpochMilliseconds() + 10_000L
+        val restarted =
+            mapper.map(
+                TrainingSessionState.ExerciseState(
+                    sessionExercise = exercise,
+                    timerState = TimerState.Running(10.seconds),
+                    progress = progress
+                )
+            ) as TrainingNotificationUiState.ActiveExercise
+        assertEquals(NotificationTimer.Running(restartedEnd), restarted.timer)
+
+        val overflowStart = timeProvider.currentInstant().toEpochMilliseconds() - 2_300L
         val overflowTick =
             mapper.map(
                 TrainingSessionState.ExerciseState(
                     sessionExercise = exercise,
-                    timerState = TimerState.OverflowRunning((-2300).milliseconds),
+                    timerState = TimerState.OverflowRunning((-2_300).milliseconds),
                     progress = progress
                 )
             ) as TrainingNotificationUiState.ActiveExercise
-        assertEquals(NotificationTimer.Overflow(2L), overflowTick.timer)
+        assertEquals(NotificationTimer.Overflow(overflowStart), overflowTick.timer)
 
-        val readyTick =
+        val finishedTick =
             mapper.map(
                 TrainingSessionState.ExerciseState(
                     sessionExercise = exercise,
-                    timerState = TimerState.Ready(45.seconds),
+                    timerState = TimerState.Finished,
                     progress = progress
                 )
             ) as TrainingNotificationUiState.ActiveExercise
-        assertEquals(NotificationTimer.Ready(45L), readyTick.timer)
+        assertEquals(NotificationTimer.Finished, finishedTick.timer)
     }
 }

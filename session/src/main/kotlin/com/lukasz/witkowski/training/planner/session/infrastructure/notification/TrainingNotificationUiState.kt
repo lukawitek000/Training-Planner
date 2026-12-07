@@ -20,9 +20,9 @@ sealed interface NotificationTimer {
 
     data class Ready(val totalSeconds: Long) : NotificationTimer
 
-    data class Running(val remainingSeconds: Long) : NotificationTimer
+    data class Running(val endTimeEpochMillis: Long) : NotificationTimer
 
-    data class Overflow(val overflowSeconds: Long) : NotificationTimer
+    data class Overflow(val startTimeEpochMillis: Long) : NotificationTimer
 
     data object Finished : NotificationTimer
 }

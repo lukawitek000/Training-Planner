@@ -3,7 +3,9 @@ package com.lukasz.witkowski.training.planner.session.domain.session.phases
 import com.lukasz.witkowski.training.planner.session.domain.models.SetEffort
 import com.lukasz.witkowski.training.planner.session.domain.session.SessionCommand
 import com.lukasz.witkowski.training.planner.session.domain.session.models.SessionExercise
+import com.lukasz.witkowski.training.planner.session.domain.session.snapshot.PersistedPhase
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.SessionEvent
+import com.lukasz.witkowski.training.planner.session.domain.timer.Timer
 import com.lukasz.witkowski.training.planner.session.domain.timer.TimerFactory
 import com.lukasz.witkowski.training.planner.session.domain.timer.TimerState
 import kotlin.time.Duration
@@ -16,12 +18,14 @@ import timber.log.Timber
 internal class RestPhase(
     val initialRestTime: Duration,
     private val nextExercise: SessionExercise,
-    timerFactory: TimerFactory = TimerFactory()
+    timerFactory: TimerFactory = TimerFactory(),
+    restoredTimer: Timer? = null,
+    initialFeedback: SetEffort? = null
 ) : SessionPhase {
     val restTimeDuration: Duration
         get() = initialRestTime
-    private val timer = timerFactory.create(TimerState.Ready(initialRestTime))
-    private val selectedFeedback = MutableStateFlow<SetEffort?>(null)
+    private val timer = restoredTimer ?: timerFactory.create(TimerState.Ready(initialRestTime))
+    private val selectedFeedback = MutableStateFlow<SetEffort?>(initialFeedback)
 
     override val state: Flow<PhaseState> =
         combine(
@@ -71,4 +75,11 @@ internal class RestPhase(
     override fun close() {
         timer.close()
     }
+
+    override fun exportSnapshot(): PersistedPhase = PersistedPhase.RestTime(
+        nextExercise = nextExercise,
+        totalRestTime = initialRestTime,
+        selectedFeedback = selectedFeedback.value,
+        timer = timer.exportAnchor()
+    )
 }

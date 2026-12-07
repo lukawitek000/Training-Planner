@@ -3,10 +3,12 @@ package com.lukasz.witkowski.training.planner.navigation
 import android.content.Intent
 import androidx.navigation3.runtime.NavBackStack
 import com.lukasz.witkowski.training.planner.notification.AppSessionNotificationContentIntentProvider
+import com.lukasz.witkowski.training.planner.session.application.RehydrationResult
 import com.lukasz.witkowski.training.planner.session.application.TrainingSessionService
-import com.lukasz.witkowski.training.planner.session.domain.session.TrainingSessionState
-import com.lukasz.witkowski.training.planner.training.domain.TrainingPlan
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.RestTimerAlarmScheduler
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.TrainingSessionNotificationController
 import com.lukasz.witkowski.training.planner.training.domain.TrainingPlanId
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -14,14 +16,21 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
 
 class AppNavigationIntentHandlerTest {
     private val trainingSessionService: TrainingSessionService = mockk()
-    private val handler = AppNavigationIntentHandler(trainingSessionService)
+    private val notificationController: TrainingSessionNotificationController = mockk(relaxed = true)
+    private val restTimerAlarmScheduler: RestTimerAlarmScheduler = mockk(relaxed = true)
+    private val handler =
+        AppNavigationIntentHandler(
+            trainingSessionService = trainingSessionService,
+            notificationController = notificationController,
+            restTimerAlarmScheduler = restTimerAlarmScheduler
+        )
 
     @Test
-    fun `returns false and leaves backStack untouched when extra is absent`() {
+    fun `returns false and leaves backStack untouched when extra is absent`() = runTest {
         val intent: Intent = mockk(relaxed = true)
         every {
             intent.getBooleanExtra(
@@ -40,12 +49,9 @@ class AppNavigationIntentHandlerTest {
     }
 
     @Test
-    fun `consumes extra and navigates to active session when session is active`() {
+    fun `consumes extra, rehydrates, and navigates to active session when session is active`() = runTest {
         val planId = TrainingPlanId.create()
-        val plan: TrainingPlan = mockk { every { id } returns planId }
-        val activeState: TrainingSessionState.ExerciseState = mockk()
-        every { trainingSessionService.trainingSessionState } returns MutableStateFlow(activeState)
-        every { trainingSessionService.trainingPlan } returns plan
+        coEvery { trainingSessionService.ensureRehydrated() } returns planId
 
         val intent: Intent = mockk(relaxed = true)
         every {
@@ -61,17 +67,18 @@ class AppNavigationIntentHandlerTest {
         val handled = handler.handle(intent, navigator)
 
         assertTrue(handled)
-        assertEquals(listOf(TrainingPlansList, TrainingSession(planId)), backStack.toList())
+        assertEquals(
+            listOf(TrainingPlansList, TrainingPlanDetails(planId), TrainingSession(planId)),
+            backStack.toList()
+        )
         verify(exactly = 1) {
             intent.removeExtra(AppSessionNotificationContentIntentProvider.EXTRA_OPEN_ACTIVE_SESSION)
         }
     }
 
     @Test
-    fun `consumes extra and returns false when session is idle`() {
-        every { trainingSessionService.trainingSessionState } returns
-            MutableStateFlow(TrainingSessionState.IdleState)
-        every { trainingSessionService.trainingPlan } returns null
+    fun `consumes extra, clears orphan notifications, and returns false when session is idle`() = runTest {
+        coEvery { trainingSessionService.ensureRehydrated() } returns null
 
         val intent: Intent = mockk(relaxed = true)
         every {
@@ -91,5 +98,39 @@ class AppNavigationIntentHandlerTest {
         verify(exactly = 1) {
             intent.removeExtra(AppSessionNotificationContentIntentProvider.EXTRA_OPEN_ACTIVE_SESSION)
         }
+        verify(exactly = 1) { restTimerAlarmScheduler.cancel() }
+        verify(exactly = 1) { notificationController.cancelActive() }
+    }
+
+    @Test
+    fun `handleColdStartIfActive opens session only when rehydrated from disk and clears orphans when null`() = runTest {
+        val planId = TrainingPlanId.create()
+        val backStack = NavBackStack<TrainingPlannerNavKey>(TrainingPlansList)
+        val navigator = TrainingPlannerNavigator(backStack)
+
+        coEvery { trainingSessionService.ensureRehydratedWithDetails() } returns
+            RehydrationResult(
+                trainingPlanId = planId,
+                wasRehydratedFromDisk = false,
+                restoredFromExpiredRest = false
+            )
+        assertFalse(handler.handleColdStartIfActive(navigator))
+        assertEquals(listOf<TrainingPlannerNavKey>(TrainingPlansList), backStack.toList())
+
+        coEvery { trainingSessionService.ensureRehydratedWithDetails() } returns
+            RehydrationResult(
+                trainingPlanId = planId,
+                wasRehydratedFromDisk = true,
+                restoredFromExpiredRest = false
+            )
+        assertTrue(handler.handleColdStartIfActive(navigator))
+        assertEquals(
+            listOf(TrainingPlansList, TrainingPlanDetails(planId), TrainingSession(planId)),
+            backStack.toList()
+        )
+
+        coEvery { trainingSessionService.ensureRehydratedWithDetails() } returns null
+        assertFalse(handler.handleColdStartIfActive(navigator))
+        verify(exactly = 1) { notificationController.cancelActive() }
     }
 }

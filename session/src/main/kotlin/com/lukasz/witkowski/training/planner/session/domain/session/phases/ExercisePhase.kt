@@ -3,6 +3,7 @@ package com.lukasz.witkowski.training.planner.session.domain.session.phases
 import com.lukasz.witkowski.training.planner.session.domain.session.SessionCommand
 import com.lukasz.witkowski.training.planner.session.domain.session.models.SessionExercise
 import com.lukasz.witkowski.training.planner.session.domain.session.models.SessionExerciseConfiguration
+import com.lukasz.witkowski.training.planner.session.domain.session.snapshot.PersistedPhase
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.SessionEvent
 import com.lukasz.witkowski.training.planner.session.domain.timer.Timer
 import com.lukasz.witkowski.training.planner.session.domain.timer.TimerFactory
@@ -16,9 +17,10 @@ import timber.log.Timber
 
 internal class ExercisePhase(
     loadedExercise: SessionExercise,
-    private val timerFactory: TimerFactory = TimerFactory()
+    private val timerFactory: TimerFactory = TimerFactory(),
+    restoredTimer: Timer? = null
 ) : SessionPhase {
-    private val timer: Timer = loadedExercise.createTimer()
+    private val timer: Timer = restoredTimer ?: loadedExercise.createTimer()
     private val exercise = MutableStateFlow(loadedExercise)
     val currentExercise: SessionExercise
         get() = exercise.value
@@ -83,6 +85,11 @@ internal class ExercisePhase(
     override fun close() {
         timer.close()
     }
+
+    override fun exportSnapshot(): PersistedPhase = PersistedPhase.Exercise(
+        activeExercise = currentExercise,
+        timer = timer.exportAnchor()
+    )
 
     private fun MutableStateFlow<SessionExercise>.updateConfig(
         block: (SessionExerciseConfiguration) -> SessionExerciseConfiguration

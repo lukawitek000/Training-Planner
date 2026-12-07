@@ -15,6 +15,13 @@ import com.lukasz.witkowski.training.planner.session.domain.session.SessionComma
 import com.lukasz.witkowski.training.planner.session.domain.session.StraightSetsPolicy
 import com.lukasz.witkowski.training.planner.session.domain.session.TrainingSessionState
 import com.lukasz.witkowski.training.planner.session.domain.session.TrainingSetsPolicy
+import com.lukasz.witkowski.training.planner.session.domain.session.models.SessionExercise
+import com.lukasz.witkowski.training.planner.session.domain.session.models.SessionExerciseConfiguration
+import com.lukasz.witkowski.training.planner.session.domain.session.models.TrainingExerciseSnapshot
+import com.lukasz.witkowski.training.planner.session.domain.session.snapshot.ActiveSessionSnapshot
+import com.lukasz.witkowski.training.planner.session.domain.session.snapshot.PersistedMetricsAccumulator
+import com.lukasz.witkowski.training.planner.session.domain.session.snapshot.PersistedPhase
+import com.lukasz.witkowski.training.planner.session.domain.session.snapshot.PersistedQueue
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.SessionEvent
 import com.lukasz.witkowski.training.planner.session.domain.session.statisticsrecorder.SessionStatisticsRecorder
 import com.lukasz.witkowski.training.planner.session.domain.timer.TimerFactory
@@ -26,10 +33,13 @@ import com.lukasz.witkowski.training.planner.training.domain.TrainingExerciseId
 import com.lukasz.witkowski.training.planner.training.domain.TrainingPlan
 import kotlin.test.assertFailsWith
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -288,5 +298,162 @@ internal class TrainingSessionServiceTest : TrainingSessionTest() {
             trainingSessionService.trainingSessionState.value
         )
         assertNull(trainingSessionService.trainingPlan)
+    }
+
+    @Test
+    fun `finishWorkout does not resurrect persisted snapshot after clear`() = runTest(scheduler) {
+        val repo = FakeActiveSessionRepository()
+        val service = createServiceWithRepo(repo)
+        val plan = createTrainingPlan(listOf(createTrainingExercise(sets = 1)))
+
+        service.startTraining(plan)
+        scheduler.runCurrent()
+        service.completed()
+        scheduler.runCurrent()
+        service.updateSessionNotes("Final note")
+        service.finishWorkout()
+        scheduler.runCurrent()
+
+        assertNull(repo.stored)
+        assertEquals(0, repo.saveCallsAfterClear)
+    }
+
+    @Test
+    fun `startTraining is not clobbered by suspended ensureRehydrated`() = runTest(scheduler) {
+        val loadGate = CompletableDeferred<Unit>()
+        val oldPlan = createTrainingPlan(listOf(createTrainingExercise(sets = 1)))
+        val newPlan = createTrainingPlan(listOf(createTrainingExercise(sets = 2)))
+        val repo =
+            object : ActiveSessionRepository {
+                override suspend fun load(): ActiveSessionSnapshot? {
+                    loadGate.await()
+                    return createSummarySnapshot(oldPlan, summaryPersisted = false)
+                }
+
+                override suspend fun save(snapshot: ActiveSessionSnapshot) = Unit
+
+                override suspend fun clear() = Unit
+            }
+        val service = createServiceWithRepo(repo)
+
+        val rehydrateDeferred = async { service.ensureRehydrated() }
+        scheduler.runCurrent()
+
+        service.startTraining(newPlan)
+        scheduler.runCurrent()
+        loadGate.complete(Unit)
+        scheduler.runCurrent()
+
+        rehydrateDeferred.await()
+        assertEquals(newPlan.id, service.activeTrainingPlanId)
+        service.endEarly()
+    }
+
+    @Test
+    fun `rehydrating SummaryState with summaryPersisted skips duplicate onSessionCompleted`() =
+        runTest(scheduler) {
+            val plan = createTrainingPlan(listOf(createTrainingExercise(sets = 1)))
+            val repo = FakeActiveSessionRepository()
+            repo.stored = createSummarySnapshot(plan, summaryPersisted = true)
+            val service = createServiceWithRepo(repo)
+
+            service.ensureRehydrated()
+            scheduler.runCurrent()
+
+            assertTrue(
+                service.trainingSessionState.value is TrainingSessionState.SummaryState
+            )
+            assertEquals(0, completedStatistics.size)
+
+            service.finishWorkout()
+            scheduler.runCurrent()
+            assertEquals(0, completedStatistics.size)
+            assertEquals(1, updatedMetadata.size)
+        }
+
+    private fun createServiceWithRepo(repo: ActiveSessionRepository): TrainingSessionService =
+        TrainingSessionService(
+            sessionCompletedListener = sessionCompletedListener,
+            timeProvider = timeProvider,
+            timerFactory =
+            TimerFactory(
+                timeProvider = timeProvider,
+                tickDelay = 1.seconds,
+                timerDispatcher = testDispatcher
+            ),
+            trainingSetsStrategy = trainingSetsPolicy,
+            backgroundDispatcher = UnconfinedTestDispatcher(scheduler),
+            ioDispatcher = UnconfinedTestDispatcher(scheduler),
+            sessionStatisticsRecorder = SessionStatisticsRecorder { recordedEvents.add(it) },
+            backgroundSessionExecutor =
+            object : BackgroundSessionExecutor {
+                override fun startExecution() = Unit
+
+                override fun stopExecution() = Unit
+            },
+            activeSessionRepository = repo
+        )
+
+    private fun createSummarySnapshot(
+        plan: TrainingPlan,
+        summaryPersisted: Boolean
+    ): ActiveSessionSnapshot {
+        val exId = TrainingExerciseId.create()
+        val snapshot =
+            TrainingExerciseSnapshot(
+                id = exId,
+                name = "Squat",
+                description = "",
+                categories = emptySet(),
+                plannedConfig = SessionExerciseConfiguration(reps = 5),
+                plannedSets = 1
+            )
+        val sessionExercise =
+            SessionExercise(
+                snapshot = snapshot,
+                currentConfig = SessionExerciseConfiguration(reps = 5),
+                restTime = 30.seconds
+            )
+        return ActiveSessionSnapshot(
+            trainingPlanId = plan.id,
+            updatedAtEpochMillis = timeProvider.currentInstant().toEpochMilliseconds(),
+            phase = PersistedPhase.Summary(selectedOverallRpe = null, notes = ""),
+            queue =
+            PersistedQueue(
+                activeExercise = sessionExercise,
+                remainingExercises = emptyList(),
+                totalSetsByExercise = mapOf(exId to 1)
+            ),
+            metrics =
+            PersistedMetricsAccumulator(
+                statisticsId = TrainingStatisticsId.create(),
+                trainingPlanId = plan.id,
+                sessionDate = timeProvider.currentInstant(),
+                startElapsed = 0.seconds,
+                startWallClockMillis = timeProvider.currentInstant().toEpochMilliseconds(),
+                stopElapsed = 60.seconds,
+                stopWallClockMillis =
+                timeProvider.currentInstant().toEpochMilliseconds() + 60_000L
+            ),
+            summaryPersisted = summaryPersisted
+        )
+    }
+
+    private class FakeActiveSessionRepository : ActiveSessionRepository {
+        var stored: ActiveSessionSnapshot? = null
+        var cleared = false
+        var saveCallsAfterClear = 0
+
+        override suspend fun load(): ActiveSessionSnapshot? = stored
+
+        override suspend fun save(snapshot: ActiveSessionSnapshot) {
+            if (cleared) saveCallsAfterClear++
+            stored = snapshot
+        }
+
+        override suspend fun clear() {
+            cleared = true
+            stored = null
+        }
     }
 }

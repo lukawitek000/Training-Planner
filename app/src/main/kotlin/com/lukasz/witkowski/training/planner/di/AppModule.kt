@@ -47,7 +47,9 @@ val appModule = module {
 
     single {
         AppNavigationIntentHandler(
-            trainingSessionService = get()
+            trainingSessionService = get(),
+            notificationController = get(),
+            restTimerAlarmScheduler = get()
         )
     }
 

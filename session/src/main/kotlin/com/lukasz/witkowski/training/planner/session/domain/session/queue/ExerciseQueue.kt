@@ -2,6 +2,7 @@ package com.lukasz.witkowski.training.planner.session.domain.session.queue
 
 import com.lukasz.witkowski.training.planner.session.domain.session.models.SessionExercise
 import com.lukasz.witkowski.training.planner.session.domain.session.models.SessionExerciseConfiguration
+import com.lukasz.witkowski.training.planner.session.domain.session.snapshot.PersistedQueue
 import com.lukasz.witkowski.training.planner.training.domain.TrainingExerciseId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +22,8 @@ internal class ExerciseQueue(loadedExercises: List<SessionExercise>) {
             .mapValues { it.value.size }
             .toMutableMap()
 
-    private val totalDistinctExercises = totalSetsByExercise.size
+    private val totalDistinctExercises: Int
+        get() = totalSetsByExercise.size
     private val remainingExercises = loadedExercises.toMutableList()
     private var activeExercise: SessionExercise = loadedExercises.first()
     private var activeExerciseId: TrainingExerciseId = activeExercise.exerciseId
@@ -44,6 +46,12 @@ internal class ExerciseQueue(loadedExercises: List<SessionExercise>) {
     }
 
     fun peek(): SessionExercise? = remainingExercises.firstOrNull()
+
+    fun exportSnapshot(): PersistedQueue = PersistedQueue(
+        activeExercise = activeExercise,
+        remainingExercises = remainingExercises.toList(),
+        totalSetsByExercise = totalSetsByExercise.toMap()
+    )
 
     fun addExtraSet(): Pair<SessionExercise, Int> {
         val exerciseId = activeExercise.exerciseId
@@ -119,5 +127,18 @@ internal class ExerciseQueue(loadedExercises: List<SessionExercise>) {
         ).also {
             Timber.d("Calculated next set queue progress $it")
         }
+    }
+
+    companion object {
+        fun restore(snapshot: PersistedQueue): ExerciseQueue =
+            ExerciseQueue(listOf(snapshot.activeExercise)).apply {
+                totalSetsByExercise.clear()
+                totalSetsByExercise.putAll(snapshot.totalSetsByExercise)
+                remainingExercises.clear()
+                remainingExercises.addAll(snapshot.remainingExercises)
+                activeExercise = snapshot.activeExercise
+                activeExerciseId = snapshot.activeExercise.exerciseId
+                updateProgress(activeExerciseId)
+            }
     }
 }

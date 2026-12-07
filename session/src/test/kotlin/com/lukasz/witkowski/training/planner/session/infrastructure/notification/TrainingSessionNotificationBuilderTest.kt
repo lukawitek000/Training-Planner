@@ -10,6 +10,7 @@ import com.lukasz.witkowski.training.planner.shared.utils.WeightUnit
 import com.lukasz.witkowski.training.planner.shared.utils.kg
 import com.lukasz.witkowski.training.planner.shared.utils.lbs
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +37,7 @@ class TrainingSessionNotificationBuilderTest {
             notification.extras.getString(Notification.EXTRA_TEXT)
         )
         assertTrue(notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
+        assertFalse(notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
         assertEquals(0, notification.actions?.size ?: 0)
     }
 
@@ -154,6 +156,7 @@ class TrainingSessionNotificationBuilderTest {
             "Set 1 of 3 • 00:45 hold • 10 kg",
             notification.extras.getString(Notification.EXTRA_TEXT)
         )
+        assertFalse(notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
         assertEquals(
             listOf(
                 context.getString(R.string.notification_action_start_timer),
@@ -165,7 +168,8 @@ class TrainingSessionNotificationBuilderTest {
     }
 
     @Test
-    fun `builds isometric Running notification with timer in title and Reset action`() {
+    fun `builds isometric Running notification with Chronometer countdown and Reset action`() {
+        val endTimeEpoch = 1_800_000_030_000L
         val notification =
             builder.build(
                 TrainingNotificationUiState.ActiveExercise(
@@ -175,7 +179,7 @@ class TrainingSessionNotificationBuilderTest {
                     reps = 1,
                     weight = null,
                     holdSeconds = 45L,
-                    timer = NotificationTimer.Running(remainingSeconds = 30L),
+                    timer = NotificationTimer.Running(endTimeEpochMillis = endTimeEpoch),
                     progress =
                     NotificationProgress.WorkoutSegments(
                         completedSets = 1,
@@ -184,11 +188,14 @@ class TrainingSessionNotificationBuilderTest {
                 )
             )
 
-        assertEquals("00:30 • Plank", notification.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Plank", notification.extras.getString(Notification.EXTRA_TITLE))
         assertEquals(
             "Set 2 of 3 • 00:45 hold",
             notification.extras.getString(Notification.EXTRA_TEXT)
         )
+        assertTrue(notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
+        assertTrue(notification.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN))
+        assertEquals(endTimeEpoch, notification.`when`)
         assertEquals(
             listOf(
                 context.getString(R.string.notification_action_reset_timer),
@@ -200,29 +207,36 @@ class TrainingSessionNotificationBuilderTest {
     }
 
     @Test
-    fun `builds Rest notification with timer in title, countdown progress, and Skip rest action`() {
+    fun `builds Rest notification with Chronometer, RestCountdown, and Skip rest`() {
+        val endTimeEpoch = 1_800_000_090_000L
         val notification =
             builder.build(
                 TrainingNotificationUiState.Rest(
                     nextExerciseName = "Squat",
                     nextSet = 1,
                     nextTotalSets = 3,
-                    timer = NotificationTimer.Running(remainingSeconds = 90L),
+                    timer = NotificationTimer.Running(endTimeEpochMillis = endTimeEpoch),
                     progress =
                     NotificationProgress.RestCountdown(
-                        elapsedSeconds = 30,
-                        totalSeconds = 120
+                        elapsedSeconds = 20,
+                        totalSeconds = 90
                     )
                 )
             )
 
-        assertEquals("01:30 • Rest", notification.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals(
+            context.getString(R.string.notification_rest_title),
+            notification.extras.getString(Notification.EXTRA_TITLE)
+        )
         assertEquals(
             "Up next: Squat (Set 1 of 3)",
             notification.extras.getString(Notification.EXTRA_TEXT)
         )
-        assertEquals(30, notification.extras.getInt(Notification.EXTRA_PROGRESS))
-        assertEquals(120, notification.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+        assertTrue(notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
+        assertTrue(notification.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN))
+        assertEquals(endTimeEpoch, notification.`when`)
+        assertEquals(20, notification.extras.getInt(Notification.EXTRA_PROGRESS))
+        assertEquals(90, notification.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
         assertEquals(
             listOf(context.getString(R.string.notification_action_skip_rest)),
             notification.actions.map { it.title.toString() }
@@ -250,6 +264,23 @@ class TrainingSessionNotificationBuilderTest {
     }
 
     @Test
+    fun `builds rest finished alert on alerts channel as dismissible autoCancel`() {
+        val notification = builder.buildRestFinishedAlert("Squat")
+
+        assertEquals(TrainingNotificationChannelManager.ALERTS_CHANNEL_ID, notification.channelId)
+        assertEquals(
+            context.getString(R.string.notification_rest_finished_title),
+            notification.extras.getString(Notification.EXTRA_TITLE)
+        )
+        assertEquals(
+            "Up next: Squat",
+            notification.extras.getString(Notification.EXTRA_TEXT)
+        )
+        assertEquals(0, notification.flags and Notification.FLAG_ONGOING_EVENT)
+        assertTrue(notification.flags and Notification.FLAG_AUTO_CANCEL != 0)
+    }
+
+    @Test
     fun `attaches contentIntent when SessionNotificationContentIntentProvider is provided`() {
         val pendingIntent =
             PendingIntent.getActivity(
@@ -267,5 +298,49 @@ class TrainingSessionNotificationBuilderTest {
         val notification = builderWithContentIntent.build(TrainingNotificationUiState.Idle)
 
         assertEquals(pendingIntent, notification.contentIntent)
+    }
+
+    @Test
+    fun `builds Overflow notification with negative Chronometer and overtime subText`() {
+        val startEpoch = 1_800_000_000_000L
+        val notification =
+            builder.build(
+                TrainingNotificationUiState.ActiveExercise(
+                    exerciseName = "Plank",
+                    currentSet = 1,
+                    totalSets = 3,
+                    reps = 1,
+                    weight = null,
+                    holdSeconds = 45L,
+                    timer = NotificationTimer.Overflow(startTimeEpochMillis = startEpoch),
+                    progress =
+                    NotificationProgress.WorkoutSegments(
+                        completedSets = 0,
+                        exerciseSetCounts = listOf(3)
+                    )
+                )
+            )
+
+        assertTrue(notification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
+        assertTrue(notification.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN))
+        assertEquals(startEpoch, notification.`when`)
+        assertEquals(
+            context.getString(R.string.notification_subtext_overtime),
+            notification.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+        )
+        assertTrue(notification.color != 0)
+    }
+
+    @Test
+    fun `builds hold target reached alert on alerts channel as dismissible autoCancel`() {
+        val notification = builder.buildHoldTargetReachedAlert("Plank")
+
+        assertEquals(TrainingNotificationChannelManager.ALERTS_CHANNEL_ID, notification.channelId)
+        assertEquals(
+            context.getString(R.string.notification_hold_target_reached_title),
+            notification.extras.getString(Notification.EXTRA_TITLE)
+        )
+        assertEquals(0, notification.flags and Notification.FLAG_ONGOING_EVENT)
+        assertTrue(notification.flags and Notification.FLAG_AUTO_CANCEL != 0)
     }
 }

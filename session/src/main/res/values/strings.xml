@@ -77,11 +77,16 @@
     <string name="notification_channel_training_alerts">Workout Alerts</string>
     <string name="notification_subtext_active_session">Active session</string>
     <string name="notification_subtext_rest">Rest interval</string>
+    <string name="notification_subtext_overtime">Target reached • Overtime</string>
+    <string name="notification_hold_target_reached_title">Hold target reached</string>
+    <string name="notification_hold_target_reached_text">%1$s — overtime running</string>
     <string name="notification_session_idle_title">Training Session</string>
     <string name="notification_session_idle_text">Preparing workout...</string>
     <string name="notification_exercise_title_with_timer">%1$s • %2$s</string>
     <string name="notification_rest_title">Rest</string>
     <string name="notification_rest_title_with_timer">%1$s • Rest</string>
+    <string name="notification_rest_finished_title">Rest finished</string>
+    <string name="notification_rest_finished_text">Up next: %1$s</string>
     <string name="notification_rest_up_next">Up next: %1$s</string>
     <string name="notification_rest_up_next_with_set">Up next: %1$s (%2$s)</string>
     <string name="notification_summary_title">Workout complete</string>

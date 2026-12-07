@@ -152,8 +152,12 @@ class TrainingSessionViewModel(
 
     private fun fetchTrainingPlan() {
         viewModelScope.launch {
-            if (trainingSessionService.trainingPlan?.id == trainingPlanId &&
-                trainingSessionService.trainingSessionState.value !is TrainingSessionState.IdleState
+            val restoredPlanId = trainingSessionService.ensureRehydrated()
+            if (restoredPlanId == trainingPlanId ||
+                (
+                    trainingSessionService.activeTrainingPlanId == trainingPlanId &&
+                        trainingSessionService.hasActiveSession
+                    )
             ) {
                 return@launch
             }
