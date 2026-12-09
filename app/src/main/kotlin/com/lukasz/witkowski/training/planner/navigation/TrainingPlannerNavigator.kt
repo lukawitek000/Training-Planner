@@ -84,7 +84,34 @@ class TrainingPlannerNavigator(
     }
 
     fun trainingSession(id: TrainingPlanId) {
-        backStack.add(TrainingSession(id))
+        val target = TrainingSession(id)
+        if (backStack.lastOrNull() == target) return
+        backStack.add(target)
+    }
+
+    fun openActiveTrainingSession(id: TrainingPlanId) {
+        val target = TrainingSession(id)
+        if (backStack.lastOrNull() == target) return
+        val existingSessionIndex = backStack.indexOfLast { it == target }
+        if (existingSessionIndex >= 0) {
+            while (backStack.size > existingSessionIndex + 1) {
+                backStack.removeLastOrNull()
+            }
+            return
+        }
+        val details = TrainingPlanDetails(id)
+        val existingDetailsIndex = backStack.indexOfLast { it == details }
+        if (existingDetailsIndex >= 0) {
+            while (backStack.size > existingDetailsIndex + 1) {
+                backStack.removeLastOrNull()
+            }
+            backStack.add(target)
+            return
+        }
+        backStack.clear()
+        backStack.add(TrainingPlansList)
+        backStack.add(details)
+        backStack.add(target)
     }
 
     fun configureTrainingExercise(id: ExerciseId) {
