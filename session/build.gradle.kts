@@ -1,6 +1,7 @@
 plugins {
     id(BuildPlugins.commonLibraryPlugin)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.jetbrains.kotlin.serialization)
 }
 
 android {
@@ -23,6 +24,9 @@ dependencies {
     api(projects.shared)
 
     implementation(libs.timber)
+    implementation(libs.androidx.roomRuntime)
+    ksp(libs.androidx.roomCompiler)
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.coil.compose)
 
@@ -38,6 +42,7 @@ dependencies {
     implementation(libs.koin.android)
     implementation(libs.koin.compose)
     implementation(libs.koin.compose.viewmodel)
+    implementation(libs.androidx.lifecycle.service)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinTestJunit)

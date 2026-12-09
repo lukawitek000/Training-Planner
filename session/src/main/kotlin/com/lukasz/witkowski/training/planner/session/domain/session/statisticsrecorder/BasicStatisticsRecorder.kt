@@ -14,11 +14,18 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * Implemented using a lock-free atomic progressive state reducer ([SessionMetricsAccumulator]).
  */
-class BasicStatisticsRecorder(private val timeProvider: TimeProvider = SystemTimeProvider()) :
-    SessionStatisticsRecorder,
+class BasicStatisticsRecorder internal constructor(
+    private val timeProvider: TimeProvider = SystemTimeProvider(),
+    initialAccumulator: SessionMetricsAccumulator? = null
+) : SessionStatisticsRecorder,
     SessionStatisticsProvider {
 
-    private val state = AtomicReference<SessionMetricsAccumulator?>(null)
+    constructor(timeProvider: TimeProvider = SystemTimeProvider()) : this(
+        timeProvider = timeProvider,
+        initialAccumulator = null
+    )
+
+    private val state = AtomicReference<SessionMetricsAccumulator?>(initialAccumulator)
 
     override fun onEvent(event: SessionEvent) {
         val currentElapsed = timeProvider.elapsedTime()
@@ -37,6 +44,11 @@ class BasicStatisticsRecorder(private val timeProvider: TimeProvider = SystemTim
             checkNotNull(state.get()) {
                 "Cannot retrieve statistics before SessionStarted event has been recorded."
             }
-        return accumulator.toTrainingStatistics(timeProvider.elapsedTime())
+        return accumulator.toTrainingStatistics(
+            currentElapsed = timeProvider.elapsedTime(),
+            currentDate = timeProvider.currentInstant()
+        )
     }
+
+    internal fun exportSnapshot(): SessionMetricsAccumulator? = state.get()
 }
