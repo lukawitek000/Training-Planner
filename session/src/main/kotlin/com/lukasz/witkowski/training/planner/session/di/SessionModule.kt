@@ -1,5 +1,7 @@
 package com.lukasz.witkowski.training.planner.session.di
 
+import android.app.AlarmManager
+import android.app.NotificationManager
 import com.lukasz.witkowski.training.planner.session.application.ActiveSessionRepository
 import com.lukasz.witkowski.training.planner.session.application.BackgroundSessionExecutor
 import com.lukasz.witkowski.training.planner.session.application.TrainingSessionService
@@ -10,6 +12,13 @@ import com.lukasz.witkowski.training.planner.session.domain.session.statisticsre
 import com.lukasz.witkowski.training.planner.session.domain.timer.TimerFactory
 import com.lukasz.witkowski.training.planner.session.infrastructure.db.ActiveSessionDatabase
 import com.lukasz.witkowski.training.planner.session.infrastructure.db.RoomActiveSessionRepository
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.NotificationBackgroundSessionExecutor
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.RestTimerAlarmScheduler
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.SessionWeightUnitProvider
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.TrainingNotificationChannelManager
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.TrainingNotificationUiStateMapper
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.TrainingSessionNotificationBuilder
+import com.lukasz.witkowski.training.planner.session.infrastructure.notification.TrainingSessionNotificationController
 import com.lukasz.witkowski.training.planner.session.presentation.TrainingSessionViewModel
 import com.lukasz.witkowski.training.planner.shared.di.CoroutineDispatcherQualifiers
 import com.lukasz.witkowski.training.planner.shared.di.dispatchersModule
@@ -24,7 +33,6 @@ val sessionModule =
     module {
         includes(dispatchersModule, timeModule)
 
-        single<SessionStatisticsRecorder> { CompositeStatisticsRecorder() }
         single { ActiveSessionDatabase.getInstance(androidApplication()) }
         single { get<ActiveSessionDatabase>().activeSessionDao() }
         single<ActiveSessionRepository> {
@@ -33,13 +41,63 @@ val sessionModule =
                 timeProvider = get()
             )
         }
-        single<BackgroundSessionExecutor> {
-            object : BackgroundSessionExecutor {
-                override fun startExecution() = Unit
 
-                override fun stopExecution() = Unit
-            }
+        single<BackgroundSessionExecutor> {
+            val backgroundDispatcher =
+                get<kotlinx.coroutines.CoroutineDispatcher>(
+                    named(CoroutineDispatcherQualifiers.DEFAULT)
+                )
+            NotificationBackgroundSessionExecutor(
+                sessionStateProvider = { get<TrainingSessionService>().trainingSessionState },
+                hasActiveSessionProvider = { get<TrainingSessionService>().hasActiveSession },
+                weightUnitProvider = getOrNull() ?: SessionWeightUnitProvider.Default,
+                notificationStateMapper = get(),
+                notificationController = get(),
+                restTimerAlarmScheduler = get(),
+                timeProvider = get(),
+                tryClaimRestFinishedAlert = {
+                    get<TrainingSessionService>().tryClaimRestFinishedAlert()
+                },
+                dispatcher = backgroundDispatcher
+            )
         }
+        single {
+            val alarmManager =
+                requireNotNull(androidApplication().getSystemService(AlarmManager::class.java))
+            RestTimerAlarmScheduler(
+                context = androidApplication(),
+                alarmManager = alarmManager
+            )
+        }
+        single { TrainingNotificationUiStateMapper(timeProvider = get()) }
+        single {
+            val notificationManager =
+                requireNotNull(
+                    androidApplication().getSystemService(NotificationManager::class.java)
+                )
+            TrainingNotificationChannelManager(
+                context = androidApplication(),
+                notificationManager = notificationManager
+            )
+        }
+        single {
+            TrainingSessionNotificationBuilder(
+                context = androidApplication(),
+                contentIntentProvider = getOrNull()
+            )
+        }
+        single {
+            val notificationManager =
+                requireNotNull(
+                    androidApplication().getSystemService(NotificationManager::class.java)
+                )
+            TrainingSessionNotificationController(
+                notificationManager = notificationManager,
+                channelManager = get(),
+                notificationBuilder = get()
+            )
+        }
+        single<SessionStatisticsRecorder> { CompositeStatisticsRecorder() }
         single {
             val timeProvider = get<TimeProvider>()
             val backgroundDispatcher =

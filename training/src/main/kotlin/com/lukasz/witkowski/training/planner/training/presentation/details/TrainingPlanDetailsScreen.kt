@@ -1,5 +1,10 @@
 package com.lukasz.witkowski.training.planner.training.presentation.details
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -42,13 +47,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.core.content.ContextCompat
 import com.lukasz.witkowski.training.planner.exercise.domain.ExerciseId
 import com.lukasz.witkowski.training.planner.exercise.presentation.editor.buildStringOverview
 import com.lukasz.witkowski.training.planner.shared.theme.Dimens
@@ -154,6 +162,14 @@ private fun TrainingPlanDetails(
     val showScrollToTopButton by remember {
         derivedStateOf { lazyListState.firstVisibleItemIndex > 0 }
     }
+    val context = LocalContext.current
+    val currentOnStartTrainingSessionClicked by rememberUpdatedState(onStartTrainingSessionClicked)
+    val currentTrainingPlanId by rememberUpdatedState(trainingPlan.id)
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        currentOnStartTrainingSessionClicked(currentTrainingPlanId)
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -177,7 +193,26 @@ private fun TrainingPlanDetails(
                     TrainingPlanInfoSection(trainingPlan = trainingPlan)
                     AppPrimaryButton(
                         text = stringResource(id = R.string.start_training_session),
-                        onClick = { onStartTrainingSessionClicked(trainingPlan.id) },
+                        enabled = trainingPlan.exercises.isNotEmpty(),
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                val isGranted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) == PackageManager.PERMISSION_GRANTED
+
+                                if (isGranted) {
+                                    onStartTrainingSessionClicked(trainingPlan.id)
+                                } else {
+                                    notificationPermissionLauncher.launch(
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    )
+                                }
+                            } else {
+                                // API 28–32 grants notification permission at install time
+                                onStartTrainingSessionClicked(trainingPlan.id)
+                            }
+                        },
                         leadingIcon = Icons.Default.PlayArrow,
                         modifier = Modifier.fillMaxWidth()
                     )
